@@ -110,7 +110,21 @@ export function createFilterController({ snapshot, publish, apply, progress = ()
         request(patch = {}, { force = false } = {}) {
             if (disposed) return revision;
             state = structuredClone({ ...state, ...patch });
-            lastSnapshot = snapshot(state);
+            try {
+                lastSnapshot = snapshot(state);
+            } catch (error) {
+                // La foto del inventario falló (29-nov-2026: «DataCloneError … out of memory» con 83.501 piezas). Antes
+                // el error escapaba de aquí sin publicar nada y Filtros se quedaba en «Actualizando filtros…» para
+                // siempre. Ahora se publica como error, con su motivo, como cualquier fallo del cálculo.
+                revision = ++nextRevision; signature = null;
+                current = freezeResult({ revision, scopeId:state.scopeId, status:'error',
+                    hasActivePredicates:activePredicates(state.filterSelections), matches:null,
+                    matchesByModel:null, facets:{}, coverage:{},
+                    diagnostics:[{ code:'FILTER_SNAPSHOT_ERROR', message:String(error?.message || error) }] });
+                publish(current);
+                progress({ revision, phase:'error', message:String(error?.message || error) });
+                return revision;
+            }
             const nextSignature = JSON.stringify([state, lastSnapshot?.datasetRevision,
                 lastSnapshot?.scopeId, lastSnapshot?.models, lastSnapshot?.rosetta]);
             if (!force && signature === nextSignature && current?.status === 'ready') return revision;

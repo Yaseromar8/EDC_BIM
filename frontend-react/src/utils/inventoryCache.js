@@ -33,7 +33,18 @@ export async function getCachedInventory(key) {
     }
 }
 
+// TOPE DE LA CACHÉ (29-nov-2026, docs/rendimiento/10, F0). Guardar un inventario obliga al navegador a CLONARLO
+// entero: con el PL de Sechura (83.501 piezas con todas sus propiedades) eso daba «DataCloneError … out of memory» y
+// se gastaba la memoria que el visor necesitaba. Por encima del tope no se guarda: se vuelve a descargar al abrir. La
+// caché de los inventarios grandes llegará con el índice compacto (F1), que sí cabe.
+export const MAX_FILAS_EN_CACHE = 50000;
+
 export async function setCachedInventory(key, value) {
+    const filas = Array.isArray(value?.mappedData) ? value.mappedData.length : 0;
+    if (filas > MAX_FILAS_EN_CACHE) {
+        console.info(`[CDE cache] Inventario de ${filas} piezas: no se guarda en local (tope ${MAX_FILAS_EN_CACHE}).`);
+        return;
+    }
     try {
         const db = await openDb();
         await new Promise((resolve, reject) => {

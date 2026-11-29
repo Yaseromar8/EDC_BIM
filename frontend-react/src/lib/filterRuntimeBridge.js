@@ -18,7 +18,12 @@ export function mountFiltersRuntime({ host, viewer, getIntent, models, ready }) 
         const revision=inventoryRevision();
         if(sourceRows!==host.postgresInventory || sourceRevision!==revision) {
             sourceRows=host.postgresInventory;sourceRevision=revision;
-            snapshotRows=Array.isArray(sourceRows)?structuredClone(sourceRows):null;
+            // COPIA DE LA LISTA, NO DE CADA PIEZA (29-nov-2026, docs/rendimiento/10, F0; Filters reabierto con
+            // autorización del dueño). `structuredClone` de las filas duplicaba TODAS sus propiedades y con el PL
+            // de Sechura (83.501 piezas) la pestaña se quedaba sin memoria: «DataCloneError … out of memory»,
+            // Filtros parado en «Actualizando…». La lista propia basta: el cálculo es síncrono sobre esta foto, y
+            // una edición en sitio llega con revisión nueva (markInventoryRevision) y vuelve a pasar por aquí.
+            snapshotRows=Array.isArray(sourceRows)?sourceRows.slice():null;
         }
         return {
         scopeId:host.postgresInventoryUrn,
