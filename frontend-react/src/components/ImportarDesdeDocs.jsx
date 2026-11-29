@@ -23,6 +23,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../utils/apiFetch';
 import { destinoPorAutodesk, NOTA_POR_AUTODESK } from '../utils/modelosDeDocsPorAutodesk';
+import { docsEnFrente, estadoEnFrente } from '../lib/modelosEnFrente';
 
 const ESPERA_MS = 3000;
 const FALLOS_TOLERADOS = 20;              // ~1 min: Render se reinicia y despierta a su ritmo (como el lector de Docs)
@@ -69,6 +70,18 @@ export default function ImportarDesdeDocs({ backendUrl, frente, onVinculado, onC
     const d = await r.json().catch(() => ({}));
     return { ok: r.ok, status: r.status, d };
   }, [backendUrl]);
+
+  // Lo que ya está en el frente (docs/visor/76): se ve en gris y no se vuelve a elegir; con una versión nueva en
+  // Docs, se ofrece para actualizar. Si la lista no llega, la ventana funciona como siempre.
+  const [enFrente, setEnFrente] = useState(() => new Map());
+  useEffect(() => {
+    if (!frente) return undefined;
+    let sigue = true;
+    pedir(`/api/config/project?project=${encodeURIComponent(frente)}`)
+      .then(({ ok, d }) => { if (sigue && ok) setEnFrente(docsEnFrente(d.models)); })
+      .catch(() => { /* sin la lista, nada se marca */ });
+    return () => { sigue = false; };
+  }, [frente, pedir]);
 
   // La obra de Docs del frente.
   useEffect(() => {
@@ -224,16 +237,29 @@ export default function ImportarDesdeDocs({ backendUrl, frente, onVinculado, onC
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sinBarra(c.name)}</span>
               </button>
             ))}
-            {lista.modelos.map(f => (
-              <button type="button" key={f.id} aria-pressed={elegido?.id === f.id}
-                className={`import-selector-option ${elegido?.id === f.id ? 'active' : ''}`} style={fila}
-                onClick={() => setElegido({ id: f.id, name: f.name })}
-                onDoubleClick={() => { setElegido({ id: f.id, name: f.name }); preparar({ id: f.id, name: f.name }); }}>
-                <i className={icono(f.name)} aria-hidden="true" style={{ opacity: 0.75, width: 16 }} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.name}</span>
-                <span style={secundario}>V{f.version || 1}</span>
-              </button>
-            ))}
+            {lista.modelos.map(f => {
+              const estado = estadoEnFrente(enFrente, f);
+              // Ya en el frente con esta versión: a la vista para orientarse, pero no se elige otra vez.
+              if (estado?.tipo === 'en-frente') return (
+                <div key={f.id} className="import-selector-option" style={{ ...fila, opacity: 0.45, cursor: 'default' }}
+                  title="Este archivo ya está en el frente con esta versión." aria-disabled="true">
+                  <i className={icono(f.name)} aria-hidden="true" style={{ opacity: 0.75, width: 16 }} />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.name}</span>
+                  <span style={secundario}>En el frente · V{f.version || 1}</span>
+                </div>
+              );
+              return (
+                <button type="button" key={f.id} aria-pressed={elegido?.id === f.id}
+                  className={`import-selector-option ${elegido?.id === f.id ? 'active' : ''}`} style={fila}
+                  onClick={() => setElegido({ id: f.id, name: f.name })}
+                  onDoubleClick={() => { setElegido({ id: f.id, name: f.name }); preparar({ id: f.id, name: f.name }); }}>
+                  <i className={icono(f.name)} aria-hidden="true" style={{ opacity: 0.75, width: 16 }} />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.name}</span>
+                  <span style={secundario}>{estado?.tipo === 'anterior'
+                    ? `V${estado.version} en el frente → V${estado.nueva}` : `V${f.version || 1}`}</span>
+                </button>
+              );
+            })}
             {!cargando && !lista.carpetas.length && !lista.modelos.length && (
               <p style={{ padding: 12, color: '#72706b', fontSize: 13 }}>No hay modelos RVT, DWG, DXF, NWD, NWC ni IFC en esta carpeta.</p>
             )}
