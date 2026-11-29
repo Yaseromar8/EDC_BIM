@@ -238,8 +238,14 @@ def _revision_state(conn, scopes):
         count, last_updated = cursor.fetchone()
         cursor.execute("SELECT max(updated_at) FROM inventory_identity_b1.user_data WHERE scope_id=ANY(%s)", (scopes,))
         user_updated = cursor.fetchone()[0]
-    revision = hashlib.sha256(json.dumps([IDENTITY_FORMAT, states, str(last_updated), str(user_updated)],
-                                         sort_keys=True, default=str).encode()).hexdigest()
+    # La versión de las reglas de la capa «plata» entra en la huella (29-nov-2026, inventario_derivado.py): una
+    # regla nueva cambia lo que se sirve sin cambiar el bronce, y sin esto la caché del navegador y la del servidor
+    # seguirían sirviendo lo de antes.
+    from inventario_derivado import VERSION_DE_REGLAS
+    partes = [IDENTITY_FORMAT, states, str(last_updated), str(user_updated)]
+    if VERSION_DE_REGLAS:
+        partes.append({"reglas": VERSION_DE_REGLAS})
+    revision = hashlib.sha256(json.dumps(partes, sort_keys=True, default=str).encode()).hexdigest()
     return count, user_updated, revision
 
 
@@ -294,6 +300,7 @@ def _construir_cuerpo(scopes, include_props):
     Chrome: por encima de ~512 MB de JSON el texto entero no cabe en una cadena y el inventario no cargaba.
     Dentro de una fila no hay saltos de línea: json.dumps los escribe escapados.
     """
+    from inventario_derivado import derivar_fila   # capa «plata»: lo interpretado, al servir (bronce intacto)
     salto = bytes([10])
     salida = io.BytesIO()
     with gzip.GzipFile(fileobj=salida, mode="wb", compresslevel=_GZIP_NIVEL, mtime=0) as comprimido:
@@ -305,6 +312,7 @@ def _construir_cuerpo(scopes, include_props):
                 for row in repo.iter_inventory(scope, allowed_scopes=scopes, include_props=include_props):
                     if not primera:
                         comprimido.write(b",")
+                    derivar_fila(row)
                     comprimido.write(json.dumps(row, ensure_ascii=False, separators=(",", ":"),
                                                 default=str).encode("utf-8"))
                     comprimido.write(salto)
