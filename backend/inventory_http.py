@@ -288,9 +288,19 @@ def _revision_state(conn, scopes):
             FROM inventory_identity_b1.sources WHERE scope_id=ANY(%s)
             ORDER BY scope_id,source_lineage""", (scopes,))
         states = cursor.fetchall()
-        cursor.execute("""SELECT count(*),max(o.updated_at) FROM inventory_identity_b1.occurrences o
-            JOIN inventory_identity_b1.sources s USING(scope_id,source_lineage)
-            WHERE o.scope_id=ANY(%s) AND o.source_urn=s.active_urn""", (scopes,))
+        # SIN LEER TODAS LAS FILAS (29-nov-2026, docs/rendimiento/19, migración 53). Antes: count(*) y
+        # max(updated_at) sobre TODAS las filas activas del frente. Con el hospital (~193.000 filas de ~200
+        # propiedades) pasaba de los 30 s del statement_timeout y el inventario del frente entero respondía 503.
+        # Mismos dos valores, exactos: cuántas filas tiene cada versión activa lo guarda su instantánea sellada
+        # (`snapshots.row_count`; las filas de una instantánea no se borran ni se añaden), y la última edición de
+        # cada versión (un renombrado escribe en `occurrences`) es una entrada del índice de la migración 53.
+        cursor.execute("""SELECT COALESCE(sum(x.row_count),0), max(u.ultima)
+            FROM inventory_identity_b1.sources s
+            JOIN inventory_identity_b1.snapshots x
+              ON x.scope_id=s.scope_id AND x.source_lineage=s.source_lineage AND x.source_urn=s.active_urn
+            CROSS JOIN LATERAL (SELECT max(o.updated_at) AS ultima FROM inventory_identity_b1.occurrences o
+                WHERE o.scope_id=s.scope_id AND o.source_lineage=s.source_lineage AND o.source_urn=s.active_urn) u
+            WHERE s.scope_id=ANY(%s)""", (scopes,))
         count, last_updated = cursor.fetchone()
         cursor.execute("SELECT max(updated_at) FROM inventory_identity_b1.user_data WHERE scope_id=ANY(%s)", (scopes,))
         user_updated = cursor.fetchone()[0]
@@ -612,9 +622,11 @@ def _piezas(conn, scope, excluir=()):
     """Los modelos con inventario servible del frente, en el orden de `_construir_cuerpo`, con su huella."""
     from inventario_derivado import VERSION_DE_REGLAS
     with conn.cursor() as cursor:
+        # Sin leer todas las filas (docs/rendimiento/19): cuántas, de la instantánea sellada; la última edición,
+        # del índice de la migración 53. Mismos valores que el count(*)/max(updated_at) de antes.
         cursor.execute("""SELECT s.source_lineage, s.active_urn, s.generation,
-                (SELECT count(*) FROM inventory_identity_b1.occurrences o
-                  WHERE o.scope_id=s.scope_id AND o.source_lineage=s.source_lineage AND o.source_urn=s.active_urn),
+                COALESCE((SELECT x.row_count FROM inventory_identity_b1.snapshots x
+                  WHERE x.scope_id=s.scope_id AND x.source_lineage=s.source_lineage AND x.source_urn=s.active_urn), 0),
                 (SELECT max(o.updated_at) FROM inventory_identity_b1.occurrences o
                   WHERE o.scope_id=s.scope_id AND o.source_lineage=s.source_lineage AND o.source_urn=s.active_urn),
                 (SELECT count(*) FROM inventory_identity_b1.user_data u

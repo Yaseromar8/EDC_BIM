@@ -273,7 +273,7 @@ def main():
         caso('4 · huella vieja 409; vigente gzip inmutable; 304 si ya la tiene', huella_vieja_y_cabeceras)
 
         def a_escala():
-            props = {f'P{k:03d}': f'valor {k}' for k in range(60)}
+            props = {f'P{k:03d}': f'valor {k} de una propiedad con texto' for k in range(200)}   # anchas, como las reales
             grande = [fila(f'g-{i}', **props, Marca=f'G{i}') for i in range(args.filas)]
             t0 = time.perf_counter()
             publicar('DocGrande', 1, grande)
@@ -299,8 +299,99 @@ def main():
             return {}
         caso('5 · a escala: la lista sigue siendo barata', a_escala)
 
+        # ── docs/rendimiento/19: la última edición sin leer todas las filas (migración 53) ──────────────────────
+        CONSULTA_ANTERIOR = """SELECT count(*),max(o.updated_at) FROM inventory_identity_b1.occurrences o
+            JOIN inventory_identity_b1.sources s USING(scope_id,source_lineage)
+            WHERE o.scope_id=ANY(%s) AND o.source_urn=s.active_urn"""
+
+        def mismos_valores():
+            with transaccion() as conn, conn.cursor() as cur:
+                cur.execute(CONSULTA_ANTERIOR, ([FRENTE],))
+                antes = cur.fetchone()
+            with transaccion() as conn:
+                n, _, _ = ih._revision_state(conn, [FRENTE])
+                with conn.cursor() as cur:
+                    cur.execute("""SELECT COALESCE(sum(x.row_count),0), max(u.ultima)
+                        FROM inventory_identity_b1.sources s JOIN inventory_identity_b1.snapshots x
+                          ON x.scope_id=s.scope_id AND x.source_lineage=s.source_lineage AND x.source_urn=s.active_urn
+                        CROSS JOIN LATERAL (SELECT max(o.updated_at) AS ultima FROM inventory_identity_b1.occurrences o
+                            WHERE o.scope_id=s.scope_id AND o.source_lineage=s.source_lineage AND o.source_urn=s.active_urn) u
+                        WHERE s.scope_id=ANY(%s)""", ([FRENTE],))
+                    ahora = cur.fetchone()
+            check(tuple(antes) == tuple(ahora) and n == antes[0], f'anterior {antes} / ahora {ahora} / revisión {n}')
+            # Referencia: la consulta anterior SIN el índice (lo que hay hoy en producción).
+            with transaccion() as conn, conn.cursor() as cur:
+                cur.execute('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + CONSULTA_ANTERIOR, ([FRENTE],))
+                plan = cur.fetchone()[0][0]
+            informe['medidas']['anterior_sin_indice'] = {'ms': round(plan['Execution Time'], 1),
+                'paginas': plan['Plan'].get('Shared Hit Blocks', 0) + plan['Plan'].get('Shared Read Blocks', 0)}
+            return {'filas': antes[0], 'ultima_edicion': str(antes[1])}
+        caso('6 · mismas cifras que la consulta anterior (filas y última edición)', mismos_valores)
+
+        def aplicar_53():
+            for fichero in ('53_indice_ultima_edicion_inventario.sql',):
+                r = subprocess.run([str(pg_bin / 'psql.exe'), '-h', '127.0.0.1', '-p', str(puerto), '-U', 'ecd_migrator',
+                                    '-d', base, '-v', 'ON_ERROR_STOP=1', '-f', str(ROOT / 'backend/sql' / fichero)],
+                                   capture_output=True, text=True, errors='replace', timeout=600, creationflags=flags)
+                check(r.returncode == 0, f'{fichero}: {r.stderr[-800:]}')
+            # Dos veces: idempotente
+            r = subprocess.run([str(pg_bin / 'psql.exe'), '-h', '127.0.0.1', '-p', str(puerto), '-U', 'ecd_migrator', '-d', base,
+                                '-v', 'ON_ERROR_STOP=1', '-f', str(ROOT / 'backend/sql/53_indice_ultima_edicion_inventario.sql')],
+                               capture_output=True, text=True, errors='replace', timeout=600, creationflags=flags)
+            check(r.returncode == 0, 'la 53 aplicada dos veces falló')
+            with transaccion('ecd_migrator') as conn, conn.cursor() as cur:
+                # Válido según PostgreSQL (no según el texto de la consola, que en Windows desfigura las tildes).
+                cur.execute("""SELECT i.indisvalid FROM pg_index i
+                    WHERE i.indexrelid = to_regclass('inventory_identity_b1.b1_occurrences_snapshot_updated_idx')""")
+                fila = cur.fetchone()
+                check(fila is not None and fila[0] is True, f'índice 53 no válido o ausente: {fila}')
+                cur.execute('ANALYZE inventory_identity_b1.occurrences')
+            return {'indisvalid': True}
+        caso('7 · la migración 53 se aplica con psql, dos veces, y el índice queda válido', aplicar_53)
+
+        def plan_y_tiempos():
+            def explicar(sql_):
+                with transaccion() as conn, conn.cursor() as cur:
+                    cur.execute('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + sql_, ([FRENTE],))
+                    plan = cur.fetchone()[0][0]
+                texto = json.dumps(plan)
+                return {'ms': round(plan['Execution Time'], 1), 'paginas': plan['Plan'].get('Shared Hit Blocks', 0)
+                        + plan['Plan'].get('Shared Read Blocks', 0), 'usa_indice_53': 'b1_occurrences_snapshot_updated_idx' in texto}
+            nueva = """SELECT COALESCE(sum(x.row_count),0), max(u.ultima)
+                FROM inventory_identity_b1.sources s JOIN inventory_identity_b1.snapshots x
+                  ON x.scope_id=s.scope_id AND x.source_lineage=s.source_lineage AND x.source_urn=s.active_urn
+                CROSS JOIN LATERAL (SELECT max(o.updated_at) AS ultima FROM inventory_identity_b1.occurrences o
+                    WHERE o.scope_id=s.scope_id AND o.source_lineage=s.source_lineage AND o.source_urn=s.active_urn) u
+                WHERE s.scope_id=ANY(%s)"""
+            antes, ahora = explicar(CONSULTA_ANTERIOR), explicar(nueva)
+            informe['medidas']['ultima_edicion'] = {'anterior': antes, 'nueva': ahora}
+            check(ahora['usa_indice_53'], 'la consulta nueva no usa el índice de la 53')
+            check(ahora['paginas'] * 20 < antes['paginas'], f'la nueva no lee mucho menos: {ahora} vs {antes}')
+            t0 = time.perf_counter()
+            estado, l = lista()
+            informe['medidas']['lista_con_indice_ms'] = round((time.perf_counter() - t0) * 1000)
+            check(estado == 200, 'lista con índice')
+            return {}
+        caso('8 · con el índice, la última edición es una entrada del índice, no todas las filas', plan_y_tiempos)
+
+        def renombrar():
+            antes = huellas()
+            with transaccion() as conn:
+                _, _, rev_antes = ih._revision_state(conn, [FRENTE])
+            with transaccion() as conn:
+                Repo(conn).update_element({'scope_id': FRENTE, 'source_lineage': linaje('DocGrande'), 'external_id': 'g-7'},
+                                          'Name', 'Renombrada', allowed_scopes=[FRENTE])
+            despues = huellas()
+            with transaccion() as conn:
+                _, _, rev_despues = ih._revision_state(conn, [FRENTE])
+            check(despues['DocGrande.nwc'] != antes['DocGrande.nwc'], 'renombrar no cambió la huella de su modelo')
+            check(all(despues[k] == antes[k] for k in antes if k != 'DocGrande.nwc'), 'renombrar cambió otra huella')
+            check(rev_despues != rev_antes, 'renombrar no cambió la revisión del frente')
+            return {}
+        caso('9 · renombrar un elemento cambia la huella de su modelo y la revisión (con el índice)', renombrar)
+
         fallas = [c for c in informe['casos'] if c['estado'] != 'PASS']
-        informe['veredicto'] = 'PASS' if not fallas and len(informe['casos']) == 6 else 'FAIL'
+        informe['veredicto'] = 'PASS' if not fallas and len(informe['casos']) == 10 else 'FAIL'
     except Exception as exc:
         informe['veredicto'] = 'ERROR'
         informe['error'] = f'{type(exc).__name__}: {str(exc)[:1500]}'
