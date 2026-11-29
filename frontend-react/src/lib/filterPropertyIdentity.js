@@ -11,7 +11,18 @@ export function knownPropertyNames(rows = [], schema = []) {
         owners.get(name).add(id);
     };
     for (const item of schema || []) add(typeof item === 'string' ? item : item?.id);
-    for (const row of rows || []) for (const key of Object.keys(row || {})) add(key);
+    // CADA CLAVE DISTINTA, UNA VEZ (29-nov-2026, docs/rendimiento/12, F1.3). Las filas comparten casi todas sus
+    // claves: con el PL de Sechura eran 52.000 × 384 = 20 millones de llamadas a `add` para ~400 claves distintas,
+    // ~3,9 s con la pantalla congelada al abrir Filtros. `add` repetido no cambiaba nada (Map y Set no duplican), así
+    // que el resultado es el mismo, en el mismo orden de primera aparición.
+    const vistas = new Set();
+    for (const row of rows || []) {
+        for (const key of Object.keys(row || {})) {
+            if (vistas.has(key)) continue;
+            vistas.add(key);
+            add(key);
+        }
+    }
     return owners;
 }
 

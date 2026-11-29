@@ -439,10 +439,13 @@ function _buildFacetIndex(allData, rosettaToExtIdReversed) {
         }
     }
 
-    // colUrnsWithValue: por columna, en qué modelos (safeUrn) el parámetro EXISTE.
-    // Sirve para distinguir '(Unassigned)' (vacío real) de '(No aplica)' (el modelo
-    // ni usa el parámetro). Se computa sobre TODAS las filas (idéntico a antes).
-    const colUrnsWithValue = new Map();
+    // COLUMNAS BAJO DEMANDA (29-nov-2026, docs/rendimiento/12, F1.3). Antes se normalizaban AQUI todas las columnas de
+    // todas las filas (un Map por fila) y se anotaba en que modelos existia cada una: con el PL de Sechura, 52.000 filas
+    // × 384 claves = 20 millones de entradas, varios segundos con la pantalla congelada al abrir Filtros, para consultar
+    // despues solo las 2-3 columnas del panel. Ahora la fila preparada guarda su fila y cada columna se prepara la
+    // primera vez que se pide (`valor`, `urnsConValor`) y queda en cache hasta que el indice se reconstruye. Misma
+    // semantica exacta que el Map de antes: claves propias, sin dbId/source_urn/model_urn, valor normalizado no vacio.
+    const EXCLUIDAS = new Set(['dbId', 'source_urn', 'model_urn']);
     // preparedRows: solo filas que resuelven en rosetta (las que producían buckets).
     const rows = [];
     const unresolved = [];
@@ -453,25 +456,6 @@ function _buildFacetIndex(allData, rosettaToExtIdReversed) {
         const rawUrn = row.source_urn || row.model_urn;
         const safeUrn = _safeUrn(rawUrn);
 
-        // Normalizar columnas una vez + registrar scope por columna.
-        //
-        // `Map` y no un objeto: los VALORES de una propiedad son datos del
-        // modelo, y un elemento cuyo valor es `constructor`, `toString` o
-        // `__proto__` es un elemento normal. Con un objeto plano esos nombres
-        // caen en Object.prototype: `bucket[val]` devolvia una funcion en vez de
-        // undefined --y reventaba con "Cannot read properties of undefined"-- o,
-        // con `__proto__`, escribia en el prototipo. Aqui la clave es una clave.
-        const norm = new Map();
-        for (const k in row) {
-            if (k === 'dbId' || k === 'source_urn' || k === 'model_urn') continue;
-            const v = _normVal(row[k]);
-            if (v) {
-                norm.set(k, v);
-                let scope = colUrnsWithValue.get(k);
-                if (!scope) { scope = new Set(); colUrnsWithValue.set(k, scope); }
-                scope.add(safeUrn);
-            }
-        }
 
         // Resolver dbId del viewer (rosetta directa o fallback global)
         //
@@ -523,16 +507,54 @@ function _buildFacetIndex(allData, rosettaToExtIdReversed) {
         rows.push({
             externalId: String(extId),
             rowKey: inventoryRowKey(row),
-            keys: new Set(Object.keys(row)),
+            row,
             viewerDbId,
             effectiveModelUrn,
             rawUrn,
             safeUrn,
             sourceVal: String(rawUrn).trim(),
-            norm,
         });
     }
-    return { rows, colUrnsWithValue, unresolved, propertyNames: knownPropertyNames(allData) };
+
+    // `Map` y no un objeto para los VALORES: un elemento cuyo valor es `constructor`, `toString` o `__proto__` es un
+    // elemento normal, y con un objeto plano esos nombres caen en Object.prototype. Aqui las claves son las columnas
+    // (nombres de propiedad), y los valores se guardan en arrays por indice de fila preparada.
+    const columnas = new Map();      // columna -> [valor normalizado o undefined, por fila preparada]
+    const urnsPorColumna = new Map(); // columna -> Set(safeUrn) donde el parametro EXISTE en alguna fila (todas)
+    const valor = (k, i) => {
+        if (EXCLUIDAS.has(k)) return undefined;
+        let col = columnas.get(k);
+        if (!col) {
+            col = new Array(rows.length);
+            for (let j = 0; j < rows.length; j++) {
+                const fila = rows[j].row;
+                if (!Object.hasOwn(fila, k)) continue;
+                const v = _normVal(fila[k]);
+                if (v) col[j] = v;
+            }
+            columnas.set(k, col);
+        }
+        return col[i];
+    };
+    // colUrnsWithValue: por columna, en qué modelos (safeUrn) el parámetro EXISTE.
+    // Sirve para distinguir '(Unassigned)' (vacío real) de '(No aplica)' (el modelo
+    // ni usa el parámetro). Se computa sobre TODAS las filas (idéntico a antes).
+    const urnsConValor = (k) => {
+        let scope = urnsPorColumna.get(k);
+        if (!scope) {
+            scope = new Set();
+            if (!EXCLUIDAS.has(k)) {
+                for (let j = 0; j < allData.length; j++) {
+                    const fila = allData[j];
+                    if (!Object.hasOwn(fila, k)) continue;
+                    if (_normVal(fila[k])) scope.add(_safeUrn(fila.source_urn || fila.model_urn));
+                }
+            }
+            urnsPorColumna.set(k, scope);
+        }
+        return scope;
+    };
+    return { rows, valor, urnsConValor, unresolved, propertyNames: knownPropertyNames(allData) };
 }
 
 export function calculateBucketsFromPostgres(allData, filterProperties, filterSelections, rosettaToExtIdReversed, hiddenModelUrns = [], datasetRevision = null, schema = []) {
@@ -566,7 +588,7 @@ export function calculateBucketsFromPostgres(allData, filterProperties, filterSe
             prepared: _buildFacetIndex(allData, rosettaToExtIdReversed),
         };
     }
-    const { rows: preparedRows, colUrnsWithValue } = _facetCache.prepared;
+    const { rows: preparedRows, valor, urnsConValor } = _facetCache.prepared;
 
     // Pre-compute safe versions of hidden URNs for fast lookup
     const hiddenSet = new Set();
@@ -606,17 +628,17 @@ export function calculateBucketsFromPostgres(allData, filterProperties, filterSe
         if (!propertyNames.has(name)) propertyNames.set(name, new Set());
         for (const id of ids) propertyNames.get(name).add(id);
     }
-    const getRowValue = (r, propId) => {
+    const getRowValue = (i, r, propId) => {
         if (propId === 'Standard::Sources') return r.sourceVal;
-        const cualificado = r.norm.get(propId);
+        const cualificado = valor(propId, i);
         if (cualificado) return cualificado;
         const pn = propId.split('::')[1] || propId;
-        if (!r.keys.has(propId) && legacyAliasAllowed(propId, propertyNames)) {
-            const suelto = r.norm.get(pn);
+        if (!Object.hasOwn(r.row, propId) && legacyAliasAllowed(propId, propertyNames)) {
+            const suelto = valor(pn, i);
             if (suelto) return suelto;
-            if (colUrnsWithValue.get(pn)?.has(r.safeUrn)) return '(Unassigned)';
+            if (urnsConValor(pn).has(r.safeUrn)) return '(Unassigned)';
         }
-        return colUrnsWithValue.get(propId)?.has(r.safeUrn) ? '(Unassigned)' : '(No aplica)';
+        return urnsConValor(propId).has(r.safeUrn) ? '(Unassigned)' : '(No aplica)';
     };
 
     // Nivel 1: recorrer filas YA normalizadas (sin re-parsear en cada clic)
@@ -635,7 +657,7 @@ export function calculateBucketsFromPostgres(allData, filterProperties, filterSe
             for (let selPropId in filterSelections) {
                 const sVals = filterSelections[selPropId];
                 if (!sVals || sVals.length === 0) continue;
-                if (!sVals.includes(getRowValue(r, selPropId))) {
+                if (!sVals.includes(getRowValue(i, r, selPropId))) {
                     passesAllFilters = false;
                     break;
                 }
@@ -650,7 +672,7 @@ export function calculateBucketsFromPostgres(allData, filterProperties, filterSe
 
         // Construir buckets (Nivel Facetado - OR para sí mismo)
         for (let propId of filterProperties) {
-            const val = getRowValue(r, propId);
+            const val = getRowValue(i, r, propId);
             if (!val) continue;
 
             // "(total)": universo del valor entre los Sources visibles, sin importar
@@ -664,7 +686,7 @@ export function calculateBucketsFromPostgres(allData, filterProperties, filterSe
                     if (selPropId === propId) continue; // Faceted OR
                     const sVals = filterSelections[selPropId];
                     if (!sVals || sVals.length === 0) continue;
-                    if (!sVals.includes(getRowValue(r, selPropId))) {
+                    if (!sVals.includes(getRowValue(i, r, selPropId))) {
                         passesFacet = false;
                         break;
                     }

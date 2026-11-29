@@ -31,7 +31,16 @@ export function calculateFilterResult(state, snapshot, revision) {
         readyModels: visible.filter(m => m.ready).length };
     if (visible.some(m => !m.ready)) return finish('pending', 'MODEL_COVERAGE_PENDING');
     const known = new Set(state.schema.map(p => typeof p === 'string' ? p : p.id));
-    for (const row of snapshot.rows) for (const k of Object.keys(row)) if (k.includes('::')) known.add(k);
+    // Cada clave distinta se mira una vez (29-nov-2026, docs/rendimiento/12, F1.3): las filas comparten casi todas sus
+    // claves, y con el PL eran 20 millones de comprobaciones en cada cálculo. Mismo conjunto resultante.
+    const vistas = new Set();
+    for (const row of snapshot.rows) {
+        for (const k of Object.keys(row)) {
+            if (vistas.has(k)) continue;
+            vistas.add(k);
+            if (k.includes('::')) known.add(k);
+        }
+    }
     for (const [prop, values] of Object.entries(state.filterSelections || {})) {
         if (values?.length && prop !== 'Standard::Sources' && !known.has(prop))
             return finish('invalid', 'PROPERTY_UNAVAILABLE');
