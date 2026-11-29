@@ -309,10 +309,14 @@ def _construir_cuerpo(scopes, include_props):
         with get_db_connection() as conn:
             repo = InventoryIdentityRepository(conn)
             for scope in scopes:
+                # Las reglas necesitan las propiedades. Pedido SIN propiedades (include_props=false: solo lo usan
+                # guiones de diagnóstico, ninguna pantalla) se sirve como siempre, sin reglas: por contrato ese
+                # modo no las lee de la base (tests/test_inventario_por_revision.py).
                 for row in repo.iter_inventory(scope, allowed_scopes=scopes, include_props=include_props):
+                    if derivar_fila(row) is None:
+                        continue                   # un eje MEP de Navisworks: no es una pieza (inventario_derivado)
                     if not primera:
                         comprimido.write(b",")
-                    derivar_fila(row)
                     comprimido.write(json.dumps(row, ensure_ascii=False, separators=(",", ":"),
                                                 default=str).encode("utf-8"))
                     comprimido.write(salto)
@@ -469,6 +473,9 @@ def inventory_schema_request():
             for scope in scopes:
                 # Fila a fila: para mirar 2.000 elementos no se trae el frente entero (docs/rendimiento/02).
                 for row in repo.iter_inventory(scope, allowed_scopes=scopes):
+                    from inventario_derivado import derivar_fila
+                    if derivar_fila(row) is None:
+                        continue                   # el esquema, de las mismas piezas que se sirven
                     for category, values in row["properties"].items():
                         if isinstance(values, dict):
                             keys.update((category, name) for name in values)

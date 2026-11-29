@@ -19,7 +19,7 @@ inventario (inventory_http._revision_state), y con ella se renuevan la caché de
 Sin Flask ni base de datos: tests/test_categoria_navisworks.py.
 """
 
-VERSION_DE_REGLAS = 1
+VERSION_DE_REGLAS = 2   # 1: categoría de Navisworks · 2: ejes MEP de Navisworks fuera
 
 # ── Regla 1 · Categoría de las piezas de Navisworks (NWC/NWD) ───────────────────────────────────────────────────
 # La categoría que se guarda al extraer («el segundo nodo del árbol») es la buena en un RVT traducido directo, donde
@@ -65,13 +65,35 @@ def _regla_categoria_navisworks(props):
     grupo['__category__'] = normalize_revit_category(categoria)
 
 
+# ── Regla 2 · Los EJES de tuberías y accesorios de Navisworks no son piezas ─────────────────────────────────────
+# Revit genera para cada tubería, conexión o conducto su LÍNEA DE EJE como elemento aparte, con los parámetros del
+# elemento copiados: si cuentan, la Planilla mide dos veces. En un RVT traducido directo ya se descartan al extraer
+# (ejes_mep.py). En un NWC llegan en una categoría propia («Eje») y se colaban. Medido el 29-nov-2026 en el PL de
+# Sechura (83.501 filas): 31.609 ejes, todos y solo ellos con «Category › BuiltInCategory» terminado en
+# «CenterLine» (17.609 OST_PipeCurvesCenterLine + 14.000 OST_PipeFittingCenterLine); ninguna otra categoría tenía
+# uno. Ese identificador es el interno de Revit, igual en cualquier idioma: más seguro que la palabra «Eje».
+# Solo se mira en filas de Navisworks: un RVT no pasa nunca por aquí. Fuera de lo SERVIDO, no del inventario
+# guardado (el bronce no se toca).
+def es_eje_de_navisworks(props):
+    if not es_de_navisworks(props):
+        return False
+    grupo = props.get('Category')
+    valor = str(grupo.get('BuiltInCategory') or '').strip() if isinstance(grupo, dict) else ''
+    return valor.lower().endswith('centerline')
+
+
 REGLAS = (_regla_categoria_navisworks,)
 
 
 def derivar_fila(row):
-    """Aplica las reglas a una fila servida (la de InventoryIdentityRepository.iter_inventory). Devuelve la fila."""
+    """Aplica las reglas a una fila servida (la de InventoryIdentityRepository.iter_inventory).
+
+    Devuelve la fila, o None si no debe servirse (un eje MEP de Navisworks). Quien sirve la salta.
+    """
     props = row.get('properties') if isinstance(row, dict) else None
     if isinstance(props, dict):
+        if es_eje_de_navisworks(props):
+            return None
         for regla in REGLAS:
             regla(props)
     return row
