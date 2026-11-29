@@ -27,7 +27,7 @@
 //     y no una vez por celda (eran 16 millones de veces con 95.000 elementos);
 //   - los valores repetidos («Construccion nueva», «NIVEL 03») comparten una sola
 //     cadena en vez de una copia por elemento.
-import { withInventoryIdentity } from './inventoryIdentity.js';
+import { inventoryIdentity } from './inventoryIdentity.js';
 
 const SEPARADOR_INICIAL = /^[\s\-_.]+/;
 const COLA_TRAS_GUION = /^.*?\s*[-–—]\s*(.+)$/;
@@ -88,16 +88,68 @@ export function crearNormalizador(normalizeRevitCategory) {
         return valor;
     };
 
+    // FILAS DESDE PLANTILLAS (29-nov-2026, docs/rendimiento/18). Antes cada fila se construía clave a clave (con ~384
+    // claves V8 la deja en modo DICCIONARIO: lenta y ~7 veces más pesada) y `withInventoryIdentity` la copiaba con
+    // `{ ...row }`, que es lo que la dejaba compacta. Medido con 150.000 piezas: la mitad de la carga era construir
+    // cada fila dos veces. Ahora la fila se arma primero como dos listas (claves en orden de inserción y valores),
+    // se busca la PLANTILLA de esa forma (las piezas de un mismo tipo comparten claves), la fila nace como copia de
+    // la plantilla (compacta, forma compartida) y se rellenan sus valores sin añadir claves. Sin generar código.
+    // Resultado IDÉNTICO al de antes: mismas claves en el mismo orden (las numéricas primero, como en cualquier
+    // objeto), mismos valores, mismo esquema, mismas reglas de homónimos y de identidad (banco
+    // `pruebas/inventoryNormalizers.plantillas.prueba.mjs`, juez: el normalizador anterior).
+    const claves = [], valoresFila = [], posicion = new Map();
+    const poner = (k, v) => {
+        if (k === '__proto__') return;   // en un objeto, asignar una cadena a __proto__ no crea ninguna clave
+        const i = posicion.get(k);
+        if (i === undefined) { posicion.set(k, claves.length); claves.push(k); valoresFila.push(v); }
+        else valoresFila[i] = v;
+    };
+    const leer = k => { const i = posicion.get(k); return i === undefined ? undefined : valoresFila[i]; };
+
+    // Plantillas por forma: cada clave tiene un número; la forma (lista de números) da una huella; en la huella
+    // pueden coincidir formas distintas, así que se comprueba la lista entera antes de usar una plantilla.
+    const idDeClave = new Map();
+    const plantillas = new Map();   // huella -> [{ ids, plantilla }]
+    const ids = [];
+    const plantillaDeLaFila = () => {
+        ids.length = 0;
+        let h1 = 2166136261, h2 = 5381;
+        for (const k of claves) {
+            let id = idDeClave.get(k);
+            if (id === undefined) { id = idDeClave.size; idDeClave.set(k, id); }
+            ids.push(id);
+            h1 = Math.imul(h1 ^ id, 16777619);
+            h2 = (Math.imul(h2, 33) + id) | 0;
+        }
+        const huella = (h1 >>> 0) * 4294967296 + (h2 >>> 0) + ids.length;
+        let candidatas = plantillas.get(huella);
+        if (candidatas) {
+            for (const c of candidatas) {
+                if (c.ids.length !== ids.length) continue;
+                let misma = true;
+                for (let i = 0; i < ids.length; i++) if (c.ids[i] !== ids[i]) { misma = false; break; }
+                if (misma) return c.plantilla;
+            }
+        } else {
+            candidatas = [];
+            plantillas.set(huella, candidatas);
+        }
+        const borrador = {};
+        for (const k of claves) borrador[k] = undefined;
+        const plantilla = { ...borrador };   // la copia es la compacta; las filas se copian de ella
+        candidatas.push({ ids: Int32Array.from(ids), plantilla });
+        return plantilla;
+    };
+
     const fila = node => {
-        const row = {
-            dbId: node.external_id,
-            model_urn: node.model_urn,
-            source_urn: node.source_urn || node.model_urn,
-            Name: node.name,
-            Material: node.material || '',
-            Status: node.installation_status || '',
-            Vaciado_Nro: node.vaciado_nro || '',
-        };
+        claves.length = 0; valoresFila.length = 0; posicion.clear();
+        poner('dbId', node.external_id);
+        poner('model_urn', node.model_urn);
+        poner('source_urn', node.source_urn || node.model_urn);
+        poner('Name', node.name);
+        poner('Material', node.material || '');
+        poner('Status', node.installation_status || '');
+        poner('Vaciado_Nro', node.vaciado_nro || '');
         if (node.properties && typeof node.properties === 'object') {
             for (const [grupo, contenido] of Object.entries(node.properties)) {
                 if (typeof contenido !== 'object' || contenido === null) continue;
@@ -106,13 +158,14 @@ export function crearNormalizador(normalizeRevitCategory) {
                     const valor = unica(valorDePropiedad(bruto));
                     // La clave cualificada es la identidad de la propiedad: se
                     // escribe siempre, sin que otro grupo pueda pisarla.
-                    row[clave] = valor;
+                    poner(clave, valor);
                     // El nombre suelto se conserva para los consumidores que aun
                     // lo leen. Aqui si puede haber choque entre grupos, y por eso
                     // no es la identidad: se respeta la regla anterior de no
                     // sustituir un valor con uno vacio.
-                    if (valor !== '' || !Object.hasOwn(row, nombre) || row[nombre] === '') {
-                        row[nombre] = valor;
+                    const anterior = posicion.get(nombre);
+                    if (valor !== '' || anterior === undefined || valoresFila[anterior] === '') {
+                        poner(nombre, valor);
                     }
                     if (!schemaMap[clave]) {
                         schemaMap[clave] = {
@@ -127,10 +180,24 @@ export function crearNormalizador(normalizeRevitCategory) {
             }
         }
         const categoria = node.properties?.['__category__']?.['__category__']
-            || row['__category__']
+            || leer('__category__')
             || '(Unassigned)';
-        row['Revit Category'] = normalizeRevitCategory(categoria);
-        mappedData.push(withInventoryIdentity(node, row));
+        poner('Revit Category', normalizeRevitCategory(categoria));
+        // La identidad, como `withInventoryIdentity` (lib/inventoryIdentity.js) y en su mismo orden: se aplica la
+        // ÚLTIMA, para que una propiedad BIM llamada scope_id/external_id no sustituya a los metadatos.
+        poner('dbId', node.external_id);
+        poner('external_id', node.external_id);
+        poner('scope_id', node.scope_id);
+        poner('source_lineage', node.source_lineage);
+        poner('source_urn', node.source_urn || node.model_urn);
+        poner('model_urn', node.model_urn);
+        poner('element_key', node.element_key);
+        const identidad = inventoryIdentity({ scope_id: leer('scope_id'), source_lineage: leer('source_lineage'),
+            external_id: leer('external_id'), element_key: leer('element_key') });
+        if (identidad) poner('element_key', JSON.stringify(Object.values(identidad)));
+        const row = { ...plantillaDeLaFila() };
+        for (let i = 0; i < claves.length; i++) row[claves[i]] = valoresFila[i];
+        mappedData.push(row);
     };
 
     return { fila, fin: () => resultadoDe(mappedData, schemaMap) };

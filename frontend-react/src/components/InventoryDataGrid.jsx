@@ -1,4 +1,5 @@
 import { INVENTORY_IDENTITY_FORMAT, INVENTORY_INTERNAL_KEYS, withInventoryIdentity, inventoryRowKey, inventoryRowForViewer, inventoryEditPayload, inventoryBulkPayload, resolveInventoryTargets, updateInventoryRows, requireInventoryResponse, markInventoryRevision } from '../lib/inventoryIdentity';
+import { filasParaTabla } from '../lib/filasParaTabla.js';
 import React, { useState, useEffect, useRef, useCallback, memo, useMemo, useSyncExternalStore } from 'react';
 import { urlInventario, enlaceCompartido } from '../utils/enlaceCompartido';
 import { filterInventoryRows, refineInventorySelection } from '../lib/filtersCore.js';
@@ -744,17 +745,8 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
                 if (globalEsDeEsteFrente()) {
                     console.log(`[Inventory] 📦 Using offline window.postgresInventory — ${window.postgresInventory.length} items`);
                     
-                    const allProps = new Set(['Name', 'Material', 'Status', 'Vaciado_Nro']);
-                    const mappedData = window.postgresInventory.map(row => {
-                         const newRow = { ...row };
-                         if (!newRow.Name && newRow.name) newRow.Name = newRow.name;
-                         Object.keys(newRow).forEach(k => {
-                             if (!INVENTORY_INTERNAL_KEYS.has(k)) {
-                                 allProps.add(k);
-                             }
-                         });
-                         return newRow;
-                    });
+                    // Sin copiar las filas (docs/rendimiento/16): +895 MB menos con el hospital completo.
+                    const { filas: mappedData, propiedades: allProps } = filasParaTabla(window.postgresInventory, INVENTORY_INTERNAL_KEYS);
                     
                     const preferredOrder = ['Name', 'Material', 'Status', 'Vaciado_Nro', 'Level', 'Tandem Category', 'Rooms', 'Dimensions', 'Categoría', 'Nivel base'];
                     const cols = [{ key: 'dbId', header: 'Id. elemento', width: 280 }];

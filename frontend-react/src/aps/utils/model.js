@@ -3,6 +3,7 @@
 import { linajeDeUrn } from '../../lib/savedViewV2.js';
 import { knownPropertyNames, legacyAliasAllowed } from '../../lib/filterPropertyIdentity.js';
 import { inventoryRowKey } from '../../lib/inventoryIdentity.js';
+import { huellaDeMapaInmutable } from '../../lib/fotoDeRosetta.js';
 
 /**
  * Encuentra todos los nodos hoja en el árbol del modelo.
@@ -412,8 +413,12 @@ const _rosettaFingerprint = (r) => {
     // Exact content, including full source and externalId. A length/hash of
     // names cannot distinguish {a:1} from {b:1}. Order differences may cause
     // a harmless rebuild, but distinct mappings must never reuse an index.
-    return JSON.stringify(Object.entries(r || {}).map(([urn, mapping]) =>
-        [urn, Object.entries(mapping || {})]));
+    // Un mapa de una FOTO de Filtros (lib/fotoDeRosetta.js) está congelado: su identidad es su contenido y sirve de
+    // huella sin serializarlo (29-nov-2026, docs/rendimiento/17, F1.4: 155 ms de cada clic con 150.000 piezas).
+    return JSON.stringify(Object.entries(r || {}).map(([urn, mapping]) => {
+        const inmutable = huellaDeMapaInmutable(mapping);
+        return inmutable ? [urn, inmutable] : [urn, Object.entries(mapping || {})];
+    }));
 };
 
 function _buildFacetIndex(allData, rosettaToExtIdReversed) {

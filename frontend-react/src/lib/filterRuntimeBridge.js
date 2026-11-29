@@ -1,9 +1,12 @@
 import { createFilterController } from './filtersCore.js';
 import { createFilterVisualDriver } from './filterVisualDriver.js';
 import { inventoryRevision } from './inventoryIdentity.js';
+import { crearFotoDeRosetta } from './fotoDeRosetta.js';
 
 export function mountFiltersRuntime({ host, viewer, getIntent, models, ready }) {
     let controller, snapshotRows, sourceRows, sourceRevision, disposed=false;
+    // La Rosetta, copiada y congelada UNA VEZ por cambio, no en cada clic (docs/rendimiento/17, F1.4).
+    const fotoRosetta=crearFotoDeRosetta();
     const emit=(name,detail)=>host.dispatchEvent(new CustomEvent(name,{detail}));
     const progress=detail=>emit('filter-progress',detail);
     const driver=createFilterVisualDriver({ viewer, models, window:host,
@@ -29,7 +32,7 @@ export function mountFiltersRuntime({ host, viewer, getIntent, models, ready }) 
         scopeId:host.postgresInventoryUrn,
         rows:snapshotRows,
         datasetRevision:revision,
-        rosetta:structuredClone(host.rosettaToDbId || {}),
+        rosetta:fotoRosetta([host.rosettaToDbId || {}])[0],
         models:(state.models || []).map(m=>({modelUrn:m.urn,ready:ready(m.urn)}))
     };};
     controller=createFilterController({ snapshot, progress,

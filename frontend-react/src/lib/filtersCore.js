@@ -1,5 +1,6 @@
 import { calculateBucketsFromPostgres, _safeUrn } from '../aps/utils/model.js';
 import { inventoryRowKey } from './inventoryIdentity.js';
+import { huellaDeMapaInmutable } from './fotoDeRosetta.js';
 
 export const activePredicates = selections => Object.values(selections || {}).some(v => Array.isArray(v) && v.length > 0);
 export const viewerElementKey = (urn, id) => JSON.stringify([_safeUrn(urn), String(id)]);
@@ -10,6 +11,34 @@ const freezeResult = result => {
     if (result.matchesByModel) Object.freeze(result.matchesByModel);
     return Object.freeze(result);
 };
+
+// La Rosetta en la firma de una petición: un mapa de una foto congelada (lib/fotoDeRosetta.js) entra por su identidad,
+// que es su contenido; cualquier otro, entero como siempre (29-nov-2026, docs/rendimiento/17, F1.4: serializar la
+// Rosetta de 150.000 piezas en cada petición).
+const firmaDeRosetta = r => (r && typeof r === 'object'
+    ? Object.entries(r).map(([urn, mapa]) => [urn, huellaDeMapaInmutable(mapa) ?? mapa]) : r);
+
+// LAS CLAVES «Grupo::Propiedad» DE LAS FILAS, UNA VEZ POR INVENTARIO (29-nov-2026, docs/rendimiento/17, F1.4).
+// Recorrer todas las claves de todas las filas costaba 382 ms de CADA clic con 150.000 piezas, y solo cambian cuando
+// cambia el inventario. Se recuerdan por la lista de filas Y su revisión: el puente hace una lista nueva cuando la
+// revisión cambia (también con las ediciones en sitio, que la incrementan). Sin revisión, se calculan siempre.
+// Cada clave distinta se mira una vez (F1.3): mismo conjunto resultante.
+const _clavesPorFilas = new WeakMap();
+function clavesCualificadasDe(rows, revision) {
+    const guardadas = _clavesPorFilas.get(rows);
+    if (guardadas && revision != null && guardadas.revision === revision) return guardadas.claves;
+    const claves = [];
+    const vistas = new Set();
+    for (const row of rows) {
+        for (const k of Object.keys(row)) {
+            if (vistas.has(k)) continue;
+            vistas.add(k);
+            if (k.includes('::')) claves.push(k);
+        }
+    }
+    if (revision != null) _clavesPorFilas.set(rows, { revision, claves });
+    return claves;
+}
 
 // One calculation, same snapshot, qualified members for both consumers.
 // Existing faceting engine remains the sole predicate evaluator.
@@ -31,16 +60,7 @@ export function calculateFilterResult(state, snapshot, revision) {
         readyModels: visible.filter(m => m.ready).length };
     if (visible.some(m => !m.ready)) return finish('pending', 'MODEL_COVERAGE_PENDING');
     const known = new Set(state.schema.map(p => typeof p === 'string' ? p : p.id));
-    // Cada clave distinta se mira una vez (29-nov-2026, docs/rendimiento/12, F1.3): las filas comparten casi todas sus
-    // claves, y con el PL eran 20 millones de comprobaciones en cada cálculo. Mismo conjunto resultante.
-    const vistas = new Set();
-    for (const row of snapshot.rows) {
-        for (const k of Object.keys(row)) {
-            if (vistas.has(k)) continue;
-            vistas.add(k);
-            if (k.includes('::')) known.add(k);
-        }
-    }
+    for (const k of clavesCualificadasDe(snapshot.rows, snapshot.datasetRevision)) known.add(k);
     for (const [prop, values] of Object.entries(state.filterSelections || {})) {
         if (values?.length && prop !== 'Standard::Sources' && !known.has(prop))
             return finish('invalid', 'PROPERTY_UNAVAILABLE');
@@ -135,7 +155,7 @@ export function createFilterController({ snapshot, publish, apply, progress = ()
                 return revision;
             }
             const nextSignature = JSON.stringify([state, lastSnapshot?.datasetRevision,
-                lastSnapshot?.scopeId, lastSnapshot?.models, lastSnapshot?.rosetta]);
+                lastSnapshot?.scopeId, lastSnapshot?.models, firmaDeRosetta(lastSnapshot?.rosetta)]);
             if (!force && signature === nextSignature && current?.status === 'ready') return revision;
             signature = nextSignature;
             revision = ++nextRevision;
