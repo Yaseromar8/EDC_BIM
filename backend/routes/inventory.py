@@ -212,6 +212,36 @@ def _is_filename(name):
         return True
     return False
 
+# ── MODELOS DE NAVISWORKS (NWC/NWD) · categoría (29-nov-2026, docs/rendimiento/11) ──────────────────────────────
+# La categoría topológica de abajo («el segundo nodo del árbol») está hecha para un RVT traducido directo, donde ese
+# nodo ES la categoría. En un NWC el árbol es NWC → archivo RVT → NIVEL → categoría → familia → tipo → elemento →
+# sólido, y ese nodo es el nivel: el PL de Sechura guardaba «Primer Nivel» y «<Sin nivel>» como «Revit Category».
+# Navisworks sí deja la categoría real en el ELEMENTO (pestaña «Componente», en inglés «Element»), que las piezas
+# heredan. Solo Navisworks escribe en cada nodo el grupo «Item» con «Source File» e «Icon»: así se reconoce, sin
+# adivinar por el nombre. Un RVT traducido directo no lo tiene, y por eso no pasa nunca por aquí.
+CATEGORIA_EN_NAVISWORKS = (
+    ('Componente', 'Categoría'), ('Element', 'Category'), ('Elemento', 'Categoría'),
+    ('Tipo de Revit', 'Categoría'), ('Revit Type', 'Category'),
+)
+
+
+def es_de_navisworks(props):
+    item = props.get('Item') if isinstance(props, dict) else None
+    return isinstance(item, dict) and bool(str(item.get('Source File') or '').strip()) \
+        and bool(str(item.get('Icon') or '').strip())
+
+
+def categoria_de_navisworks(props):
+    """La categoría de Revit que Navisworks dejó en el elemento, o None si no la exportó."""
+    for grupo, campo in CATEGORIA_EN_NAVISWORKS:
+        g = props.get(grupo)
+        if isinstance(g, dict):
+            v = str(g.get(campo) or '').strip()
+            if v and v != '(Unassigned)':
+                return v
+    return None
+
+
 def normalize_revit_category(raw_cat):
     """Normaliza una categoría de Revit: traduce ES→EN y detecta linked models."""
     if not raw_cat or raw_cat == '(Unassigned)':
@@ -1170,10 +1200,20 @@ def extract_metadata_task(urn, target_urn, job_id, purge_source_urns=None, scope
             # Normalizar: ES→EN y linked models
             revit_cat = normalize_revit_category(revit_cat)
 
+            # NAVISWORKS: se GUARDA la categoría que dejó en el elemento («Tuberías» → «Pipes»), en vez del nivel. Las
+            # decisiones de qué pieza entra (lista negra, ejes MEP) siguen con `revit_cat`, igual que antes: el NWC
+            # no trae «Nombre de tipo» donde lo busca es_eje_mep, y con la categoría real descartaría TODAS sus
+            # tuberías. Así un NWC guarda exactamente las mismas piezas que hoy, solo con su categoría bien.
+            categoria_guardada = revit_cat
+            if es_de_navisworks(merged_props):
+                categoria_nw = categoria_de_navisworks(merged_props)
+                if categoria_nw:
+                    categoria_guardada = normalize_revit_category(categoria_nw)
+
             # Inyectamos en la estructura que el frontend espera
             if '__category__' not in merged_props:
                 merged_props['__category__'] = {}
-            merged_props['__category__']['__category__'] = revit_cat
+            merged_props['__category__']['__category__'] = categoria_guardada
             
             # ═══════════════════════════════════════════════════════════
             # CLASIFICACIÓN INTEGRAL DE NODOS SVF
