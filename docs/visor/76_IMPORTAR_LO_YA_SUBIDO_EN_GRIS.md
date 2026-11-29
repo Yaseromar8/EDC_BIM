@@ -24,6 +24,26 @@ documento. Es el mismo entre versiones.
 
 La ventana pide la lista del frente una vez, al abrirse. Si no llega, funciona como antes.
 
+## Corrección tras publicar (mismo día): modelos que entran por el puente con Autodesk Docs
+
+Publicado `5d7f42e9`, en la carpeta NWC del hospital **no salió nada en gris**. Visto en su Chrome:
+- La carpeta usa el **puente con Autodesk Docs**, así que sus modelos entran al frente con `source: 'DOCS'` pero
+  `itemId` = linaje de **Autodesk** (`urn:adsk.wipprod:dm.lineage:…`), sin el documento de Docs.
+- La lista de la carpeta no trae ese linaje. Emparejarlo exactamente exigiría preguntar por cada archivo
+  (`/api/docs/cad/acc-link`).
+
+**Solución:** para esos modelos, el archivo se reconoce por su **nombre dentro del frente** (el modelo se llama
+exactamente como el archivo). Se marca «en el frente» sin comparar versiones: sus versiones nuevas llegan con «Buscar
+actualizaciones», y los números de versión de Autodesk no son los de Docs. Los modelos de Docs con linaje propio
+siguen emparejándose de forma exacta.
+
+**Comprobado con los datos reales** de su sesión: con la función nueva sobre las respuestas capturadas, salen en gris
+exactamente los 6 que están en el frente (AR, EE, ME, MG, PL y ST), y los otros 9 normales. Incluido
+`ST-100010_ACERO_`, que es otro archivo. Banco 18/18.
+
+**Límite conocido:** dos archivos con el mismo nombre en carpetas distintas de Docs saldrían los dos en gris si uno
+está en el frente por el puente.
+
 ## Cambio
 
 - `lib/modelosEnFrente.js` (nuevo, puro): `docsEnFrente(modelos)` y `estadoEnFrente(mapa, archivo)`.

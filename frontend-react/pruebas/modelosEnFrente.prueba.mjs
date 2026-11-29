@@ -33,5 +33,25 @@ caso('sin mapa o sin archivo: null', estadoEnFrente(null, { id: DOC_A }) === nul
 caso('el mismo documento dos veces: manda la versión más nueva',
     docsEnFrente([{ itemId: 'urn:alephia:docs.lineage:' + DOC_A, versionNumber: 1 }, { itemId: 'urn:alephia:docs.lineage:' + DOC_A, versionNumber: 3 }]).get(DOC_A) === 3);
 
+// Por el puente con Autodesk Docs (así entraron los NWC del hospital, visto en producción el 29-nov-2026)
+{
+    const delHospital = [
+        { name: '100017-CNSG001-131-ZZ-MD-AR-100010.nwc', source: 'DOCS', itemId: 'urn:adsk.wipprod:dm.lineage:fytYEPQ1ROW9GJDMZ39Kmw', versionNumber: 1 },
+        { name: '100017-CNSG001-131-ZZ-MD-EE-100010.nwc', source: 'DOCS', itemId: 'urn:adsk.wipprod:dm.lineage:o2zi2mtGRFeSS1QUEp6JVA', versionNumber: 1 },
+        { name: 'Revit de ACC.rvt', source: 'ACC', itemId: 'urn:adsk.wipprod:dm.lineage:XYZ', versionNumber: 3 },
+    ];
+    const m = docsEnFrente(delHospital);
+    const ar = estadoEnFrente(m, { id: '4ce9f8ee-98cc-42fc-883a-803ba11e9f91', name: '100017-CNSG001-131-ZZ-MD-AR-100010.nwc', version: 1 });
+    caso('por el puente: se reconoce por nombre y sale «en el frente»', ar?.tipo === 'en-frente' && ar.porAutodesk === true);
+    caso('por el puente: también con versión nueva en Docs (se actualiza con «Buscar actualizaciones»)',
+        estadoEnFrente(m, { id: 'x', name: '100017-CNSG001-131-ZZ-MD-EE-100010.nwc', version: 4 })?.tipo === 'en-frente');
+    caso('por el puente: mayúsculas y espacios no cambian el nombre',
+        estadoEnFrente(m, { id: 'x', name: ' 100017-cnsg001-131-zz-md-ar-100010.NWC ', version: 1 })?.tipo === 'en-frente');
+    caso('un archivo que no está: null', estadoEnFrente(m, { id: 'x', name: '100017-CNSG001-131-ZZ-MD-MG-100010.nwc', version: 1 }) === null);
+    caso('un modelo de ACC (no de Docs) no marca su nombre', estadoEnFrente(m, { id: 'x', name: 'Revit de ACC.rvt', version: 1 }) === null);
+    caso('los de Docs por linaje siguen sin depender del nombre',
+        estadoEnFrente(mapa, { id: DOC_A, name: 'otro nombre.nwc', version: 1 })?.tipo === 'en-frente');
+}
+
 console.log(`${ok}/${ok + mal} ${mal ? 'CON FALLAS' : 'OK'}`);
 process.exit(mal ? 1 : 0);

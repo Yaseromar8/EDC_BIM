@@ -242,7 +242,9 @@ export default function ImportarDesdeDocs({ backendUrl, frente, onVinculado, onC
               // Ya en el frente con esta versión: a la vista para orientarse, pero no se elige otra vez.
               if (estado?.tipo === 'en-frente') return (
                 <div key={f.id} className="import-selector-option" style={{ ...fila, opacity: 0.45, cursor: 'default' }}
-                  title="Este archivo ya está en el frente con esta versión." aria-disabled="true">
+                  title={estado.porAutodesk
+                    ? 'Ya está en el frente (por Autodesk Docs). Sus versiones nuevas llegan con «Buscar actualizaciones».'
+                    : 'Este archivo ya está en el frente con esta versión.'} aria-disabled="true">
                   <i className={icono(f.name)} aria-hidden="true" style={{ opacity: 0.75, width: 16 }} />
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.name}</span>
                   <span style={secundario}>En el frente · V{f.version || 1}</span>
