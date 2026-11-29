@@ -27,6 +27,10 @@ function clearSession() {
   import('./permisosDeLectura.js')
     .then((m) => m.olvidarPermisos && m.olvidarPermisos())
     .catch(() => { });
+  // Y el inventario guardado por modelo en este navegador (docs/rendimiento/15).
+  import('../lib/inventarioPorModelo.js')
+    .then((m) => m.olvidarInventarioLocal && m.olvidarInventarioLocal())
+    .catch(() => { });
 }
 
 export async function apiFetch(url, options = {}) {

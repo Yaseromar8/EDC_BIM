@@ -36,7 +36,7 @@ def identity_error_response(exc):
     elif code in {"LEGACY_AMBIGUOUS", "STALE_SNAPSHOT", "SNAPSHOT_CONFLICT",
                   "IDENTITY_CONFLICT", "INVENTORY_REEXTRACTION_REQUIRED",
                   "NO_PROMOTION", "STALE_GENERATION", "STALE_ACTIVE_URN", "SNAPSHOT_CONTENT_CONFLICT",
-                  "LEGACY_USER_DATA_PENDING"}:
+                  "LEGACY_USER_DATA_PENDING", "INVENTORY_PIECE_STALE", "INVENTORY_PER_MODEL_UNAVAILABLE"}:
         status = 409
     messages = {
         "LEGACY_AMBIGUOUS": "La identidad es ambigua. Seleccione el elemento con su Source y frente.",
@@ -46,6 +46,9 @@ def identity_error_response(exc):
         "AUTH_REQUIRED": "Autenticación requerida.",
         "IDENTITY_CONFLICT": "Las referencias de identidad de la petición no coinciden.",
         "LEGACY_USER_DATA_PENDING": "Este frente tiene metadata humana anterior sin migrar. No se muestra el inventario a medias: sus datos siguen guardados.",
+        "INVENTORY_PIECE_STALE": "El inventario de ese modelo cambió mientras se pedía. Vuelva a pedir la lista de modelos.",
+        "INVENTORY_PER_MODEL_UNAVAILABLE": "Este frente no se puede leer por modelos; use el inventario del frente entero.",
+        "INVALID_PIECE": "Falta el frente, el linaje o la huella del modelo pedido.",
     }
     # Domain details may contain candidates from other scopes: never serialize them. La única excepción son
     # los modelos sin inventario de `_ensure_readable`, que salen del `model_config` del frente ya autorizado.
@@ -137,6 +140,12 @@ def _ensure_readable(conn, scopes):
     This is a read-readiness check, NOT evidence to promote human legacy rows.
     Operational legacy promotion is disabled in the repository independently.
     """
+    # MODELOS PENDIENTES (29-nov-2026, docs/rendimiento/13, Fase C). La regla de esta función NO cambia: con un
+    # modelo sin inventario se niega (409). Lo que añade es, en el error, qué se podría servir sin ese modelo
+    # (`exc.parcial`); solo la lectura (`_lectura`) lo usa. Las escrituras siguen como siempre.
+    faltan = []
+    excluir = {}      # frente -> linajes cuya versión con inventario NO es la del modelo configurado
+    listos = 0
     with conn.cursor() as cursor:
         for scope in scopes:
             cursor.execute("SELECT source_lineage,active_urn,generation FROM inventory_identity_b1.sources WHERE scope_id=%s", (scope,))
@@ -145,7 +154,7 @@ def _ensure_readable(conn, scopes):
             configured = cursor.fetchall()
             # Se revisan todos antes de negarse, para decir CUÁLES faltan (26-nov-2026, rendimiento/05 §7):
             # «necesita reextracción» sin nombre obligaba a adivinar qué modelo del frente lo bloqueaba.
-            faltan = []
+            pendientes, servidos = set(), set()
             for urn, item_id, nombre in configured:
                 try:
                     version, lineage = source_identity(urn, item_id=item_id or None)
@@ -154,25 +163,72 @@ def _ensure_readable(conn, scopes):
                     continue
                 if sources.get(lineage, (None,))[0] != version:
                     faltan.append(nombre or urn)
-            if faltan:
-                raise IdentityError("INVENTORY_REEXTRACTION_REQUIRED", modelos=faltan)
+                    pendientes.add(lineage)
+                else:
+                    servidos.add(lineage)
+                    listos += 1
+            # Si el modelo pendiente tiene inventario de OTRA versión, esas filas no se sirven: serían las
+            # propiedades de la versión vieja pegadas a las piezas de la nueva.
+            if pendientes - servidos:
+                excluir[scope] = frozenset(pendientes - servidos)
             if configured:
                 # Current model_config is the declared read scope, not proof of
                 # all historical Sources. Orphan legacy rows remain untouched
                 # and cannot veto complete, qualified current snapshots or be
                 # silently promoted into them. Human promotion stays disabled.
                 continue
+            # Frente sin model_config (antiguo): sin lectura parcial, como siempre.
+            nombres = {"modelos": list(faltan)} if faltan else {}
             cursor.execute("SELECT DISTINCT source_urn FROM public.inventory_assets WHERE model_urn=%s", (scope,))
             for (urn,) in cursor.fetchall():
                 try:
                     _, lineage = source_identity(urn)
                 except IdentityError as exc:
-                    raise IdentityError("INVENTORY_REEXTRACTION_REQUIRED") from exc
+                    raise IdentityError("INVENTORY_REEXTRACTION_REQUIRED", **nombres) from exc
                 state = sources.get(lineage)
                 # A tombstone from explicit removal is known absence, not missing data.
                 if state is None or (state[0] is None and state[1] == 0):
-                    raise IdentityError("INVENTORY_REEXTRACTION_REQUIRED")
+                    raise IdentityError("INVENTORY_REEXTRACTION_REQUIRED", **nombres)
+    if faltan:
+        exc = IdentityError("INVENTORY_REEXTRACTION_REQUIRED", modelos=faltan)
+        # Parcial solo si queda ALGO que servir: un frente sin ningún modelo listo sigue siendo un 409, nunca un
+        # «200 vacío» que parezca un inventario sin piezas.
+        exc.parcial = {"modelos": list(faltan), "excluir": excluir} if listos else None
+        raise exc
+    _ensure_no_hidden_legacy_user_data(conn, scopes)
+
+
+def _lectura(conn, scopes):
+    """La comprobación de LECTURA (inventario, versión, esquema): None si todo el frente está listo; si falta algún
+    modelo pero otros están listos, qué falta y qué filas no servir. Las escrituras no pasan por aquí.
+
+    Hasta el 29-nov-2026 un solo modelo sin inventario dejaba el frente entero sin inventario: con los NWC del
+    hospital, uno recién subido bloqueaba todos los demás. Ahora se sirven los listos y se dice cuáles faltan.
+    """
+    try:
+        _ensure_readable(conn, scopes)
+        return None
+    except IdentityError as exc:
+        parcial = getattr(exc, "parcial", None)
+        if exc.code != "INVENTORY_REEXTRACTION_REQUIRED" or not parcial:
+            raise
+        # La misma guardia que la lectura completa: nada de metadata humana anterior escondida.
         _ensure_no_hidden_legacy_user_data(conn, scopes)
+        return parcial
+
+
+def _huella_parcial(revision, parcial):
+    """La revisión de una lectura parcial no es la de la completa: cuando el modelo pendiente llega, cambia."""
+    if not parcial:
+        return revision
+    excluir = sorted((s, sorted(ls)) for s, ls in parcial["excluir"].items())
+    partes = [revision, {"pendientes": sorted(map(str, parcial["modelos"])), "excluir": excluir}]
+    return hashlib.sha256(json.dumps(partes, sort_keys=True).encode()).hexdigest()
+
+
+def _cabecera_pendientes(parcial):
+    """Los nombres van en JSON ASCII (las tildes, escapadas): una cabecera HTTP no las lleva con seguridad."""
+    return json.dumps([str(m) for m in parcial["modelos"]][:50], ensure_ascii=True)
 
 
 def _ensure_no_hidden_legacy_user_data(conn, scopes):
@@ -286,7 +342,7 @@ def _cache_put(ranura, clave, cuerpo):
             _cache_bytes -= len(viejo)
 
 
-def _construir_cuerpo(scopes, include_props):
+def _construir_cuerpo(scopes, include_props, excluir=None):
     """El inventario ya comprimido, escrito fila a fila (11-nov-2026, docs/rendimiento/02).
 
     Antes se juntaban todas las filas, luego su JSON entero y luego el gzip: medido, ~17 MB de memoria por
@@ -300,6 +356,22 @@ def _construir_cuerpo(scopes, include_props):
     Chrome: por encima de ~512 MB de JSON el texto entero no cabe en una cadena y el inventario no cargaba.
     Dentro de una fila no hay saltos de línea: json.dumps los escribe escapados.
     """
+    def filas(repo):
+        for scope in scopes:
+            # Las reglas necesitan las propiedades. Pedido SIN propiedades (include_props=false: solo lo usan
+            # guiones de diagnóstico, ninguna pantalla) se sirve como siempre, sin reglas: por contrato ese
+            # modo no las lee de la base (tests/test_inventario_por_revision.py).
+            fuera = (excluir or {}).get(scope) or ()
+            for row in repo.iter_inventory(scope, allowed_scopes=scopes, include_props=include_props):
+                if fuera and row.get("source_lineage") in fuera:
+                    continue                       # modelo pendiente: su inventario es de otra versión (Fase C)
+                yield row
+    return _gzip_de_filas(filas)
+
+
+def _gzip_de_filas(filas):
+    """La lista JSON comprimida, una fila por línea (el formato de `_construir_cuerpo`), con la capa «plata»
+    aplicada. `filas(repo)` da las filas leídas de la base; la conexión sigue abierta mientras se recorren."""
     from inventario_derivado import derivar_fila   # capa «plata»: lo interpretado, al servir (bronce intacto)
     salto = bytes([10])
     salida = io.BytesIO()
@@ -308,30 +380,35 @@ def _construir_cuerpo(scopes, include_props):
         primera = True
         with get_db_connection() as conn:
             repo = InventoryIdentityRepository(conn)
-            for scope in scopes:
-                # Las reglas necesitan las propiedades. Pedido SIN propiedades (include_props=false: solo lo usan
-                # guiones de diagnóstico, ninguna pantalla) se sirve como siempre, sin reglas: por contrato ese
-                # modo no las lee de la base (tests/test_inventario_por_revision.py).
-                for row in repo.iter_inventory(scope, allowed_scopes=scopes, include_props=include_props):
-                    if derivar_fila(row) is None:
-                        continue                   # un eje MEP de Navisworks: no es una pieza (inventario_derivado)
-                    if not primera:
-                        comprimido.write(b",")
-                    comprimido.write(json.dumps(row, ensure_ascii=False, separators=(",", ":"),
-                                                default=str).encode("utf-8"))
-                    comprimido.write(salto)
-                    primera = False
+            for row in filas(repo):
+                if derivar_fila(row) is None:
+                    continue                       # un eje MEP de Navisworks: no es una pieza (inventario_derivado)
+                if not primera:
+                    comprimido.write(b",")
+                comprimido.write(json.dumps(row, ensure_ascii=False, separators=(",", ":"),
+                                            default=str).encode("utf-8"))
+                comprimido.write(salto)
+                primera = False
         comprimido.write(b"]")
     return salida.getvalue()
 
 
 def read_inventory_request(*, forced_scope=None):
+    # Por modelo (docs/rendimiento/15), por la MISMA ruta y no por dos nuevas, como el manifiesto y las teselas del
+    # lector: `?modelos=1` es la lista con las huellas y `?linaje=&huella=` una pieza. Mismas guardias de sesión y
+    # perímetro, y el techo de rutas del perfil portal (tests/test_perfil_portal.py) no se mueve.
+    if request.args.get("linaje") is not None or request.args.get("huella") is not None:
+        return inventory_piece_request(forced_scope=forced_scope)
+    if request.args.get("modelos") is not None:
+        return inventory_models_request(forced_scope=forced_scope)
     try:
         include_props = request.args.get("include_props", "true").lower() == "true"
         with get_db_connection() as conn:
             scopes = _read_scopes(conn, forced_scope)
-            _ensure_readable(conn, scopes)
+            parcial = _lectura(conn, scopes)
             clave = _clave_de_cache(conn, scopes, include_props)
+            if parcial:
+                clave = (clave, _huella_parcial("", parcial))
         # La conexión vuelve al pool antes de esperar a otra construcción.
         ranura = (tuple(scopes), include_props)
         cuerpo = _cache_get(ranura, clave)
@@ -342,7 +419,8 @@ def read_inventory_request(*, forced_scope=None):
             with cerrojo:
                 cuerpo = _cache_get(ranura, clave)  # otra petición pudo construirlo mientras esperábamos
                 if cuerpo is None:
-                    cuerpo = _construir_cuerpo(scopes, include_props)
+                    cuerpo = (_construir_cuerpo(scopes, include_props, excluir=parcial["excluir"]) if parcial
+                              else _construir_cuerpo(scopes, include_props))
                     _cache_put(ranura, clave, cuerpo)
                     origen = "miss"
         acepta_gzip = "gzip" in request.accept_encodings
@@ -354,6 +432,8 @@ def read_inventory_request(*, forced_scope=None):
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Inventory-Identity"] = IDENTITY_FORMAT
         response.headers["X-Inventory-Cache"] = origen
+        if parcial:
+            response.headers["X-Inventario-Pendiente"] = _cabecera_pendientes(parcial)
         return response
     except IdentityError as exc:
         return identity_error_response(exc)
@@ -365,13 +445,17 @@ def inventory_version_request(*, forced_scope=None):
     try:
         with get_db_connection() as conn:
             scopes = _read_scopes(conn, forced_scope)
-            _ensure_readable(conn, scopes)
+            parcial = _lectura(conn, scopes)
             count, user_updated, revision = _revision_state(conn, scopes)
+            revision = _huella_parcial(revision, parcial)
         # Existing clients compare these three keys; include pointer/generation in
         # last_updated so same-count version switches cannot keep a stale cache.
-        return jsonify({"count": count, "last_updated": revision,
-                        "user_updated": str(user_updated) if user_updated else "",
-                        "identity_format": IDENTITY_FORMAT, "revision": revision})
+        cuerpo = {"count": count, "last_updated": revision,
+                  "user_updated": str(user_updated) if user_updated else "",
+                  "identity_format": IDENTITY_FORMAT, "revision": revision}
+        if parcial:
+            cuerpo["pendientes"] = [str(m) for m in parcial["modelos"]][:50]   # el visor avisa, sin bloquear
+        return jsonify(cuerpo)
     except IdentityError as exc:
         return identity_error_response(exc)
     except Exception as exc:
@@ -466,7 +550,8 @@ def inventory_schema_request():
     try:
         with get_db_connection() as conn:
             scopes = _read_scopes(conn, None)
-            _ensure_readable(conn, scopes)
+            parcial = _lectura(conn, scopes)
+            excluir = parcial["excluir"] if parcial else {}
             repo = InventoryIdentityRepository(conn)
             keys = set()
             sampled = 0
@@ -474,6 +559,8 @@ def inventory_schema_request():
                 # Fila a fila: para mirar 2.000 elementos no se trae el frente entero (docs/rendimiento/02).
                 for row in repo.iter_inventory(scope, allowed_scopes=scopes):
                     from inventario_derivado import derivar_fila
+                    if row.get("source_lineage") in (excluir.get(scope) or ()):
+                        continue                   # modelo pendiente (Fase C): no se describe lo que no se sirve
                     if derivar_fila(row) is None:
                         continue                   # el esquema, de las mismas piezas que se sirven
                     for category, values in row["properties"].items():
@@ -502,6 +589,131 @@ def inventory_schema_request():
         schema.extend({"id": key, "name": name, "category": category}
                       for key, name, category in defaults if key not in present)
         return jsonify({"schema": schema, "identity_format": IDENTITY_FORMAT})
+    except IdentityError as exc:
+        return identity_error_response(exc)
+    except Exception as exc:
+        return _unavailable(exc)
+
+
+# ── INVENTARIO POR MODELO (29-nov-2026, docs/rendimiento/15) ─────────────────────────────────────────────────────
+# Medido para el hospital completo (doc 14): 300.000 piezas son 41 s de CPU para armar el cuerpo del frente (de 2 a
+# 4 minutos en Render, con el corte a los 300 s) y 95 MB por usuario, y se repetía ENTERO con cualquier cambio de
+# cualquier modelo. Pero la instantánea de cada modelo está SELLADA (identidad B1): lo único que cambia de un modelo
+# es su metadata humana y su versión activa. Así que el inventario se sirve también por modelo, como piezas
+# inmutables con huella, el patrón estándar de los recursos versionados:
+#   GET /api/inventory?model_urn=<frente>&modelos=1  -> la lista: cada modelo con su huella (sin caché: barata)
+#   GET /api/inventory?model_urn=<frente>&linaje=<L>&huella=<H>  -> las filas de ese modelo, gzip,
+#       `Cache-Control: immutable` y ETag. Si la huella ya no es la vigente, 409 INVENTORY_PIECE_STALE.
+# Las piezas, en el orden de la lista y leídas seguidas, son EXACTAMENTE el cuerpo de /api/inventory: mismo orden
+# (frente, linaje, versión, elemento), mismos modelos (los pendientes de la Fase C no están), misma capa plata.
+# La comprobación de lectura y la autorización corren en CADA petición, como en /api/inventory.
+
+def _piezas(conn, scope, excluir=()):
+    """Los modelos con inventario servible del frente, en el orden de `_construir_cuerpo`, con su huella."""
+    from inventario_derivado import VERSION_DE_REGLAS
+    with conn.cursor() as cursor:
+        cursor.execute("""SELECT s.source_lineage, s.active_urn, s.generation,
+                (SELECT count(*) FROM inventory_identity_b1.occurrences o
+                  WHERE o.scope_id=s.scope_id AND o.source_lineage=s.source_lineage AND o.source_urn=s.active_urn),
+                (SELECT max(o.updated_at) FROM inventory_identity_b1.occurrences o
+                  WHERE o.scope_id=s.scope_id AND o.source_lineage=s.source_lineage AND o.source_urn=s.active_urn),
+                (SELECT count(*) FROM inventory_identity_b1.user_data u
+                  WHERE u.scope_id=s.scope_id AND u.source_lineage=s.source_lineage),
+                (SELECT max(u.updated_at) FROM inventory_identity_b1.user_data u
+                  WHERE u.scope_id=s.scope_id AND u.source_lineage=s.source_lineage)
+            FROM inventory_identity_b1.sources s
+            WHERE s.scope_id=%s AND s.active_urn IS NOT NULL
+            ORDER BY s.source_lineage""", (scope,))
+        filas = cursor.fetchall()
+        cursor.execute("SELECT urn,item_id,name FROM public.model_config WHERE app_project_id=%s", (scope,))
+        configurados = cursor.fetchall()
+    nombres = {}
+    for urn, item_id, nombre in configurados:
+        try:
+            nombres.setdefault(source_identity(urn, item_id=item_id or None)[1], nombre or urn)
+        except IdentityError:
+            continue
+    piezas = []
+    for linaje, activa, generacion, n_filas, filas_al, n_humanas, humanas_al in filas:
+        if linaje in excluir or not n_filas:
+            continue                               # pendiente (Fase C) o sin filas: no hay pieza que servir
+        partes = [IDENTITY_FORMAT, VERSION_DE_REGLAS, scope, linaje, activa, generacion,
+                  n_filas, str(filas_al), n_humanas, str(humanas_al)]
+        piezas.append({"scope_id": scope, "linaje": linaje, "source_urn": activa,
+                       "nombre": nombres.get(linaje, linaje), "filas": n_filas,
+                       "huella": hashlib.sha256(json.dumps(partes, default=str).encode()).hexdigest()})
+    return piezas
+
+
+def inventory_models_request(*, forced_scope=None):
+    try:
+        with get_db_connection() as conn:
+            scopes = _read_scopes(conn, forced_scope)
+            if "__cmp__" in scopes:
+                raise IdentityError("INVENTORY_PER_MODEL_UNAVAILABLE")
+            parcial = _lectura(conn, scopes)
+            excluir = parcial["excluir"] if parcial else {}
+            modelos = [p for scope in scopes for p in _piezas(conn, scope, excluir.get(scope) or ())]
+        cuerpo = {"identity_format": IDENTITY_FORMAT, "modelos": modelos}
+        if parcial:
+            cuerpo["pendientes"] = [str(m) for m in parcial["modelos"]][:50]
+        response = jsonify(cuerpo)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+    except IdentityError as exc:
+        return identity_error_response(exc)
+    except Exception as exc:
+        return _unavailable(exc)
+
+
+def _construir_pieza(scope, linaje, activa):
+    version, del_linaje = source_identity(activa)
+    if (version, del_linaje) != (activa, linaje):
+        raise IdentityError("INVENTORY_PER_MODEL_UNAVAILABLE")   # nunca servir otra versión bajo esta huella
+    return _gzip_de_filas(lambda repo: repo.iter_inventory(scope, allowed_scopes=[scope], source_urn=activa))
+
+
+def inventory_piece_request(*, forced_scope=None):
+    try:
+        linaje, huella = request.args.get("linaje"), request.args.get("huella")
+        if not linaje or not huella:
+            raise IdentityError("INVALID_PIECE")
+        with get_db_connection() as conn:
+            scopes = _read_scopes(conn, forced_scope)
+            if len(scopes) != 1:
+                raise IdentityError("INVALID_PIECE")            # una pieza es de UN frente: model_urn obligatorio
+            scope = scopes[0]
+            if scope == "__cmp__":
+                raise IdentityError("INVENTORY_PER_MODEL_UNAVAILABLE")
+            parcial = _lectura(conn, scopes)
+            excluir = (parcial["excluir"].get(scope) or ()) if parcial else ()
+            pieza = next((p for p in _piezas(conn, scope, excluir) if p["linaje"] == linaje), None)
+            if pieza is None or pieza["huella"] != huella:
+                raise IdentityError("INVENTORY_PIECE_STALE")
+        etiqueta = '"' + huella + '"'
+        if etiqueta in [e.strip() for e in (request.headers.get("If-None-Match") or "").split(",")]:
+            response = Response(status=304)
+        else:
+            ranura = ("pieza", scope, linaje)
+            cuerpo = _cache_get(ranura, huella)
+            origen = "hit"
+            if cuerpo is None:
+                with _cache_lock:
+                    cerrojo = _construcciones.setdefault(ranura, threading.Lock())
+                with cerrojo:
+                    cuerpo = _cache_get(ranura, huella)
+                    if cuerpo is None:
+                        cuerpo = _construir_pieza(scope, linaje, pieza["source_urn"])
+                        _cache_put(ranura, huella, cuerpo)
+                        origen = "miss"
+            # El cuerpo va COMPRIMIDO como contenido (no como Content-Encoding): el visor lo guarda tal cual en su
+            # caché y lo descomprime al leerlo, así en disco ocupa lo mismo que en la red.
+            response = Response(cuerpo, content_type="application/gzip")
+            response.headers["X-Inventory-Cache"] = origen
+        response.headers["ETag"] = etiqueta
+        response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+        response.headers["X-Inventory-Identity"] = IDENTITY_FORMAT
+        return response
     except IdentityError as exc:
         return identity_error_response(exc)
     except Exception as exc:

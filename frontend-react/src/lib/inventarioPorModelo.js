@@ -1,0 +1,130 @@
+// EL INVENTARIO, MODELO A MODELO (29-nov-2026, docs/rendimiento/15).
+//
+// Medido para el hospital completo (doc 14, 300.000 piezas): el inventario del frente entero eran 95 MB que cada
+// usuario volvía a bajar, y que el servidor volvía a armar (41 s de CPU), con CUALQUIER cambio de CUALQUIER modelo.
+// Y la caché local de IndexedDB no servía: no guarda más de 50.000 filas y, al leerlas, el clonado las devuelve
+// cuatro veces más pesadas (181 → 727 MB medidos con el PL, porque duplica cada texto que el normalizador compartía).
+//
+// Ahora el servidor da la LISTA de modelos del frente (`/api/inventory?modelos=1`), cada uno con una huella, y cada
+// modelo como una PIEZA inmutable (`/api/inventory?linaje=…&huella=`): misma huella, mismos bytes, siempre. Es el
+// patrón estándar de los recursos versionados. Aquí:
+//   - cada pieza se guarda COMPRIMIDA en la Cache API del navegador (la caché estándar de respuestas HTTP), con la
+//     huella en su dirección: abrir otra vez el frente no baja nada, y una versión nueva de un NWC baja solo ese NWC;
+//   - las piezas se leen EN EL ORDEN DE LA LISTA con UN SOLO normalizador: el resultado es exactamente el de
+//     `/api/inventory` (el servidor garantiza el mismo orden y las mismas filas; pruebas en los dos lados);
+//   - mientras se lee una pieza, la siguiente ya se está pidiendo.
+// Si algo de esto no está disponible (servidor anterior, enlace compartido, navegador sin DecompressionStream),
+// devuelve null y quien llama usa la lectura del frente entero de siempre.
+import { crearNormalizador } from './inventoryNormalizers.js';
+import { leerInventarioPorFilas } from './inventarioPorFilas.js';
+
+export const CACHE_DE_PIEZAS = 'alephia-inventario-piezas-v1';
+
+export class PiezaCaducada extends Error {
+    constructor(nombre) {
+        super(`El inventario de ${nombre} cambió mientras se cargaba.`);
+        this.name = 'PiezaCaducada';
+    }
+}
+
+const enc = encodeURIComponent;
+
+// La lista y las piezas van por la MISMA ruta que el frente entero (`/api/inventory`), con parámetros: el servidor no
+// abre rutas nuevas (mismas guardias, y el techo de rutas del perfil portal no se mueve).
+export function urlDeLista(base, obraId) {
+    const frente = obraId && obraId !== 'global' ? `model_urn=${enc(obraId)}&` : '';
+    return `${base}/api/inventory?${frente}modelos=1`;
+}
+
+export function urlDePieza(base, pieza) {
+    return `${base}/api/inventory?model_urn=${enc(pieza.scope_id)}&linaje=${enc(pieza.linaje)}&huella=${enc(pieza.huella)}`;
+}
+
+/** La lista del servidor, validada. null si no es una lista de modelos utilizable. */
+export function listaValida(datos) {
+    if (!datos || !Array.isArray(datos.modelos)) return null;
+    const campos = ['scope_id', 'linaje', 'huella'];
+    if (!datos.modelos.every(m => m && campos.every(c => typeof m[c] === 'string' && m[c]))) return null;
+    return datos;
+}
+
+async function abrirCaja(cajas) {
+    try { return cajas ? await cajas.open(CACHE_DE_PIEZAS) : null; } catch { return null; }   // sin caché, se baja
+}
+
+/**
+ * Carga el inventario del frente por modelos. Devuelve `{ mappedData, schemaMap, pendientes, modelos, desdeCache }`,
+ * o null si el servidor o el navegador no lo permiten (quien llama usa entonces la lectura del frente entero).
+ *   pedir(url, opciones)      -> Response (apiFetch: lleva la sesión)
+ *   cajas                     -> la Cache API (`window.caches`) o null
+ *   alAvanzar({hecho,total,nombre,desdeCache}) -> opcional, tras cada modelo
+ */
+export async function cargarInventarioPorModelo({ base, obraId, pedir, cajas, normalizeRevitCategory, alAvanzar }) {
+    if (typeof DecompressionStream === 'undefined') return null;
+    let respuesta;
+    try {
+        respuesta = await pedir(urlDeLista(base, obraId));
+    } catch {
+        return null;
+    }
+    if (!respuesta.ok) return null;          // servidor anterior (404) o frente sin ningún modelo listo (409): el de siempre
+    const lista = listaValida(await respuesta.json().catch(() => null));
+    if (!lista) return null;
+
+    const caja = await abrirCaja(cajas);
+    const normalizador = crearNormalizador(normalizeRevitCategory);
+    const guardados = [];
+    let desdeCache = 0;
+
+    const obtener = async pieza => {
+        const url = urlDePieza(base, pieza);
+        if (caja) {
+            const guardada = await caja.match(url, { ignoreVary: true }).catch(() => null);
+            if (guardada) return { respuesta: guardada, desdeCache: true };
+        }
+        const r = await pedir(url, { cache: 'no-store', timeoutMs: 600000 });
+        if (r.status === 409) throw new PiezaCaducada(pieza.nombre || pieza.linaje);
+        if (!r.ok) throw new Error(`No se pudo cargar el inventario de ${pieza.nombre || pieza.linaje} (HTTP ${r.status}).`);
+        if (caja) guardados.push(caja.put(url, r.clone()).catch(() => { /* caché llena: se bajará la próxima vez */ }));
+        return { respuesta: r, desdeCache: false };
+    };
+
+    const modelos = lista.modelos;
+    let siguiente = modelos.length ? obtener(modelos[0]) : null;
+    for (let i = 0; i < modelos.length; i++) {
+        const actual = await siguiente;
+        siguiente = i + 1 < modelos.length ? obtener(modelos[i + 1]) : null;   // la siguiente ya se pide
+        siguiente?.catch(() => { /* se ve al esperarla */ });
+        const filas = new Response(actual.respuesta.body.pipeThrough(new DecompressionStream('gzip')));
+        const { vacio } = await leerInventarioPorFilas(filas, normalizador.fila);
+        if (vacio) throw new Error(`El inventario de ${modelos[i].nombre || modelos[i].linaje} llegó vacío.`);
+        if (actual.desdeCache) desdeCache += 1;
+        alAvanzar?.({ hecho: i + 1, total: modelos.length, nombre: modelos[i].nombre, desdeCache: actual.desdeCache });
+    }
+    await Promise.all(guardados);
+    if (caja) await olvidarPiezasViejas(caja, modelos);
+    return { ...normalizador.fin(), pendientes: Array.isArray(lista.pendientes) ? lista.pendientes : [],
+             modelos: modelos.length, desdeCache };
+}
+
+/** Al cerrar sesión: el inventario guardado en este navegador se borra (un PC compartido no debe conservarlo). */
+export async function olvidarInventarioLocal(cajas = typeof caches !== 'undefined' ? caches : null) {
+    try { if (cajas) await cajas.delete(CACHE_DE_PIEZAS); } catch { /* sin Cache API: no hay nada que borrar */ }
+}
+
+/** Borra de la caché las piezas de estos frentes que ya no están en su lista (versiones o ediciones anteriores). */
+export async function olvidarPiezasViejas(caja, modelos) {
+    try {
+        // Por frente + linaje + huella, no por la dirección entera: la base puede ser relativa y la caché la guarda absoluta.
+        const clave = (frente, linaje, huella) => JSON.stringify([frente, linaje, huella]);
+        const vigentes = new Set(modelos.map(m => clave(m.scope_id, m.linaje, m.huella)));
+        const frentes = new Set(modelos.map(m => m.scope_id));
+        for (const peticion of await caja.keys()) {
+            const url = new URL(peticion.url);
+            const p = url.searchParams;
+            if (!url.pathname.endsWith('/api/inventory') || !p.has('linaje')) continue;
+            if (!frentes.has(p.get('model_urn'))) continue;   // otro frente: no es asunto de esta lista
+            if (!vigentes.has(clave(p.get('model_urn'), p.get('linaje'), p.get('huella')))) await caja.delete(peticion);
+        }
+    } catch { /* limpiar es higiene, no corrección: la huella ya impide usar una pieza vieja */ }
+}

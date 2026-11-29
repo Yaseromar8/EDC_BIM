@@ -1,5 +1,7 @@
 import { INVENTORY_IDENTITY_FORMAT, INVENTORY_INTERNAL_KEYS, withInventoryIdentity, requireInventoryResponse, markInventoryRevision } from './lib/inventoryIdentity';
 import { inventarioDeRespuesta } from './lib/inventarioPorFilas';
+import { pendientesDeVersion, textoDePendientes } from './lib/inventarioPendiente.js';
+import { cargarInventarioPorModelo, PiezaCaducada, olvidarInventarioLocal } from './lib/inventarioPorModelo.js';
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { urlInventario, enlaceCompartido } from './utils/enlaceCompartido';
 import './App.css';
@@ -612,6 +614,28 @@ function FilterConfigurator({
 
 const BACKEND_URL = (typeof window !== 'undefined' && window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) ? 'https://visor-ecd-backend-va.onrender.com' : (import.meta.env.VITE_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname === 'localhost' ? 'http://localhost:3000' : (typeof window !== 'undefined' && window.location.hostname.match(/^\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$/) ? `http://${window.location.hostname}:3000` : 'https://visor-ecd-backend-va.onrender.com')));
 
+// EL INVENTARIO DEL FRENTE, MODELO A MODELO (29-nov-2026, docs/rendimiento/15). Cada modelo es una pieza inmutable con
+// huella, guardada comprimida en la Cache API: abrir otra vez no baja nada, y una versión nueva de un NWC baja solo ese
+// NWC. El resultado es exactamente el de /api/inventory. null = no se puede (enlace compartido, servidor anterior,
+// navegador sin DecompressionStream, fallo de red): quien llama usa entonces la lectura del frente entero de siempre.
+async function inventarioPorModeloDelFrente(obraId, alAvanzar) {
+  if (enlaceCompartido()) return null;            // el invitado lee por su propia ruta, sin sesión
+  const cargar = () => cargarInventarioPorModelo({
+    base: BACKEND_URL, obraId, pedir: apiFetch, normalizeRevitCategory, alAvanzar,
+    cajas: typeof caches !== 'undefined' ? caches : null,
+  });
+  try {
+    return await cargar();
+  } catch (err) {
+    // Un modelo cambió mientras se cargaba (otra extracción, una edición): la lista se pide otra vez, una sola.
+    if (err instanceof PiezaCaducada) {
+      try { return await cargar(); } catch (otra) { err = otra; }
+    }
+    console.warn('[Piedra Rosetta] Inventario por modelo no disponible; se usa el del frente entero:', err);
+    return null;
+  }
+}
+
 // El ayudante vive en utils/enlaceCompartido.js (lo comparten App y la
 // rejilla del inventario).
 
@@ -758,6 +782,7 @@ function App() {
     localStorage.removeItem('visor_user');
     localStorage.removeItem('visor_session_token');
     localStorage.removeItem('visor_selectedProject');
+    olvidarInventarioLocal();   // el inventario guardado en este navegador no sobrevive a la sesión (docs/rendimiento/15)
     setUser(null);
     setSelectedProject(null);
   }, []);
@@ -2433,32 +2458,50 @@ function App() {
     // su PROPIA copia en paralelo. GUARD anti-duplicado: React (StrictMode dev)
     // monta los efectos DOS veces → sin esto se lanzaban 2 descargas de 73MB
     // simultáneas (se partían el ancho de banda y una moría con 500).
+    // Un modelo con el inventario en preparación ya no deja el frente sin inventario: se carga lo listo y se avisa
+    // de lo que falta, sin bloquear (Fase C, docs/rendimiento/13). El aviso se va solo; al recargar, si ya está, no sale.
+    const avisarPendientes = (lista) => {
+      const texto = textoDePendientes(lista);
+      if (permToastTimer.current) clearTimeout(permToastTimer.current);
+      setPermToast(texto);
+      if (texto) permToastTimer.current = setTimeout(() => setPermToast(null), 12000);
+    };
     window.__inventoryPreloadKey = selectedProject.id;
     if (inventoryPreloadRequestRef.current?.scope !== selectedProject.id) {
       inventoryPreloadRequestRef.current = { scope: selectedProject.id, promise: (async () => {
+      // Primero, por modelo (docs/rendimiento/15): con su propia caché, la de la Cache API.
+      const porModelo = await inventarioPorModeloDelFrente(selectedProject.id, ({ hecho, total, nombre }) => {
+        if (total > 1 && current()) setPermToast(`Cargando inventario: modelo ${hecho} de ${total}${nombre ? ` (${nombre})` : ''}…`);
+      });
+      if (porModelo) {
+        console.log(`[Piedra Rosetta] Inventario por modelo: ${porModelo.modelos} modelos, ${porModelo.desdeCache} desde la caché local`);
+        return { inventario: porModelo, verKey: null, pendientes: porModelo.pendientes };
+      }
       // ── CACHÉ LOCAL (IndexedDB, patrón Tandem/ACC) ────────────────────────
       // 1) Pedir la HUELLA de versión (~100 bytes). 2) Si coincide con la del
       // caché local → usarlo (0 descarga, apertura ~1s). 3) Si no → descarga
       // completa (gzip) y se guarda para la próxima.
       let verKey = null;
+      let pendientes = [];   // modelos del frente con el inventario aún en preparación (Fase C, docs/rendimiento/13)
       try {
         const vres = await apiFetch(urlInventario(BACKEND_URL, selectedProject.id, { version: true }));
         if (vres.ok) {
           const v = await vres.json();
           verKey = `${v.count}|${v.last_updated}|${v.user_updated}`;
+          pendientes = pendientesDeVersion(v);
         }
       } catch { /* sin versión → descarga normal */ }
 
       if (verKey) {
         const cached = await getCachedInventory(selectedProject.id);
         if (cached && cached.identityFormat === INVENTORY_IDENTITY_FORMAT && cached.verKey === verKey && Array.isArray(cached.mappedData) && cached.mappedData.length) {
-          return { cached };
+          return { cached, pendientes };
         }
         if (cached) console.log('[Piedra Rosetta] Caché local desactualizado (hubo re-extracción/edición) — descargando fresco…');
       }
 
       const inventario = await fetchInventoryResilient();
-      return { inventario, verKey };
+      return { inventario, verKey, pendientes };
       })() };
     }
     window.__inventoryPreloadPromise = inventoryPreloadRequestRef.current.promise
@@ -2467,7 +2510,7 @@ function App() {
         if (payload.cached) {
           tagInventory(payload.cached.mappedData, selectedProject.id);
           window.dispatchEvent(new CustomEvent('viewer-schema-extracted', { detail: { schema: payload.cached.schemaList || [] } }));
-          setPermToast(null);
+          avisarPendientes(payload.pendientes);
           return;
         }
         const { inventario, verKey } = payload;
@@ -2510,7 +2553,7 @@ function App() {
         if (verKey) {
           setCachedInventory(selectedProject.id, { verKey, mappedData, schemaList, identityFormat: INVENTORY_IDENTITY_FORMAT, savedAt: Date.now() });
         }
-        setPermToast(null);
+        avisarPendientes(payload.pendientes);
       })
       .catch(err => {
         if (!current()) return;
@@ -2544,11 +2587,11 @@ function App() {
       const revision = ++inventoryReadRevisionRef.current;
       const current = () => active && revision === inventoryReadRevisionRef.current;
       console.log('[Piedra Rosetta] Recarga reactiva disparada — descargando inventario fresco...');
-      apiFetch(urlInventario(BACKEND_URL, selectedProject.id))
-        .then(res => {
-          return requireInventoryResponse(res).then(ok => inventarioDeRespuesta(ok, normalizeRevitCategory));
-        })
-        .then(({ mappedData, schemaMap }) => {
+      // Por modelo primero (docs/rendimiento/15): tras extraer UN modelo, solo ese se baja; los demás salen de la caché.
+      inventarioPorModeloDelFrente(selectedProject.id)
+        .then(porModelo => porModelo || apiFetch(urlInventario(BACKEND_URL, selectedProject.id))
+          .then(res => requireInventoryResponse(res).then(ok => inventarioDeRespuesta(ok, normalizeRevitCategory))))
+        .then(({ mappedData, schemaMap, pendientes }) => {
           if (!current()) return;
 
           tagInventory(mappedData, selectedProject?.id);
@@ -2560,7 +2603,7 @@ function App() {
           };
           const schemaList = Object.values(schemaMap).sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
           window.dispatchEvent(new CustomEvent('viewer-schema-extracted', { detail: { schema: schemaList } }));
-          setPermToast(null);
+          setPermToast(textoDePendientes(pendientes || []));   // null si no falta ninguno (Fase C)
         })
         .catch(err => { if (current()) { console.error('[Piedra Rosetta] Error en recarga reactiva:', err); setPermToast(err.message); } });
     };

@@ -13,6 +13,11 @@
 // lista entera y se entrega fila a fila (con el coste de memoria de antes).
 import { crearNormalizador } from './inventoryNormalizers.js';
 
+const ahora = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+/** Una tarea nueva: el navegador pinta y atiende clics antes de seguir. */
+const ceder = () => (globalThis.scheduler?.yield ? globalThis.scheduler.yield()
+    : new Promise(resolve => setTimeout(resolve, 0)));
+
 /** Lo que trae una línea del cuerpo: una fila, la lista entera (servidor anterior) o nada. */
 export function filasDeLinea(linea) {
     let texto = linea.trim();
@@ -65,7 +70,15 @@ export async function leerInventarioPorFilas(respuesta, alLlegar) {
         // recorrer lo ya leído.
         const lector = respuesta.body.pipeThrough(new TextDecoderStream()).getReader();
         let pendiente = [];
+        let desdePausa = ahora();
         for (;;) {
+            // CEDER LA PANTALLA (29-nov-2026, docs/rendimiento/15). Con la red, entre trozo y trozo había esperas y
+            // el navegador respiraba solo. Un cuerpo que sale de la caché local llega sin esperas: sin esta pausa,
+            // leer un modelo de 50.000 piezas serían ~12 s de pantalla congelada. Cada ~40 ms de trabajo, se cede.
+            if (ahora() - desdePausa > 40) {
+                await ceder();
+                desdePausa = ahora();
+            }
             const { value, done } = await lector.read();
             if (done) break;
             let desde = 0;
