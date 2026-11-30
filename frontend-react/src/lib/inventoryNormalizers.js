@@ -63,12 +63,13 @@ export function valorDePropiedad(bruto) {
  * Un normalizador que recibe las filas del servidor de una en una.
  * `fila(node)` añade la fila normalizada; `fin()` devuelve `{ mappedData, schemaMap }`,
  * lo mismo que daba normalizar la lista entera.
+ * `valores` (opcional): el mapa valor -> cadena única, para COMPARTIRLO entre varios normalizadores (uno por modelo,
+ * lib/inventarioPorModelo.js): el mismo texto en dos modelos sigue siendo una sola cadena en memoria.
  */
-export function crearNormalizador(normalizeRevitCategory) {
+export function crearNormalizador(normalizeRevitCategory, { valores = new Map() } = {}) {
     const schemaMap = {};
     const mappedData = [];
     const porGrupo = new Map();      // grupo -> Map(nombre crudo -> { nombre, clave })
-    const valores = new Map();       // valor -> la unica cadena que lo representa
 
     const propiedadDe = (grupo, nombreCrudo) => {
         let delGrupo = porGrupo.get(grupo);

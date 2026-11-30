@@ -72,27 +72,17 @@ export function formaDeValor(v) {
 
 const MAX_DISTINTOS = 20000;
 
-/**
- * Perfil de cada parámetro sobre las filas dadas.
- * [{ clave, nombre, llenos, cobertura, relleno, distintos, formas, forma, fraccion, largoMedio, ejemplos }]
- *   forma     la que tienen ≥ 80 % de los valores con dato (sin contar el relleno), o 'mixto';
- *   fraccion  la parte de los valores con dato que tiene esa forma.
- */
-export function perfilarCampos(filas, claves = null) {
-    let lista = claves;
-    if (!lista) {
-        // Sin construir un arreglo con todas las claves de todas las filas (millones en una obra grande).
-        const vistas = new Set();
-        for (const f of filas) for (const k in f) vistas.add(k);
-        lista = [...vistas];
-    }
-    // El inventario trae cada parámetro dos veces: «Datos::X» y «X». Se perfila el que lleva grupo.
-    const conGrupo = new Set(lista.filter(c => String(c).includes('::')).map(nombreDe));
-    const total = filas.length || 1;
-    const perfiles = [];
-    // La forma de un valor solo depende del valor, y en una obra se repiten muchísimo («NA», los
-    // mismos códigos, las mismas unidades): se calcula una vez por valor distinto. Mismo resultado,
-    // medido: 14.000 elementos × 330 parámetros, de 2,5 s a una fracción.
+const nuevoAcumulador = () => ({ formas: { codigo: 0, unidad: 0, fecha: 0, numero: 0, texto: 0 }, distintos: new Set(), ejemplos: [], llenos: 0, relleno: 0, largo: 0, palabras: 0 });
+
+// El inventario trae cada parámetro dos veces: «Datos::X» y «X». Se perfila el que lleva grupo.
+const conGrupoDe = lista => new Set(lista.filter(c => String(c).includes('::')).map(nombreDe));
+const sinPerfilar = (clave, conGrupo) => NO_PERFILAR.has(clave) || NO_PERFILAR.has(nombreDe(clave))
+    || (!String(clave).includes('::') && conGrupo.has(clave));
+
+// La forma de un valor solo depende del valor, y en una obra se repiten muchísimo («NA», los
+// mismos códigos, las mismas unidades): se calcula una vez por valor distinto. Mismo resultado,
+// medido: 14.000 elementos × 330 parámetros, de 2,5 s a una fracción.
+function crearAnalizador() {
     const memoria = new Map();
     const MAX_MEMORIA = 200000;
     const analizar = v => {
@@ -101,25 +91,24 @@ export function perfilarCampos(filas, claves = null) {
         const s = String(v).trim();
         return { f, s, palabras: f === 'texto' ? s.split(/\s+/).length : 0 };
     };
-    // Un acumulador por parámetro, y UNA pasada por las filas mirando solo las claves que cada fila
-    // tiene: un elemento no paga por los parámetros que no lleva. El orden de las filas se respeta,
-    // así que los ejemplos (los tres primeros valores distintos) son los mismos que antes.
-    const acumuladores = new Map();
-    for (const clave of lista) {
-        if (NO_PERFILAR.has(clave) || NO_PERFILAR.has(nombreDe(clave))) continue;
-        if (!String(clave).includes('::') && conGrupo.has(clave)) continue;
-        acumuladores.set(clave, { formas: { codigo: 0, unidad: 0, fecha: 0, numero: 0, texto: 0 }, distintos: new Set(), ejemplos: [], llenos: 0, relleno: 0, largo: 0, palabras: 0 });
-    }
-    for (const fila of filas) {
+    return v => {
+        if (typeof v !== 'string') return analizar(v);
+        let a = memoria.get(v);
+        if (!a) { a = analizar(v); if (memoria.size < MAX_MEMORIA) memoria.set(v, a); }
+        return a;
+    };
+}
+
+// Un acumulador por parámetro, y UNA pasada por las filas mirando solo las claves que cada fila
+// tiene: un elemento no paga por los parámetros que no lleva. El orden de las filas se respeta,
+// así que los ejemplos (los tres primeros valores distintos) son los mismos que antes.
+function acumularFilas(filas, desde, hasta, acumuladores, analizar) {
+    for (let i = desde; i < hasta; i++) {
+        const fila = filas[i];
         for (const clave in fila) {
             const acc = acumuladores.get(clave);
             if (!acc) continue;
-            const v = fila[clave];
-            let a;
-            if (typeof v === 'string') {
-                a = memoria.get(v);
-                if (!a) { a = analizar(v); if (memoria.size < MAX_MEMORIA) memoria.set(v, a); }
-            } else a = analizar(v);
+            const a = analizar(fila[clave]);
             const f = a.f;
             if (f === 'vacio') continue;
             if (f === 'relleno') { acc.relleno++; continue; }
@@ -133,16 +122,139 @@ export function perfilarCampos(filas, claves = null) {
             }
         }
     }
+}
+
+// PERFIL POR MODELO (29-nov-2026, docs/visor/78). Medido con el hospital (174.390 piezas × ~400 parámetros = 70
+// millones de valores): perfilar era 14,4 s de los 17,8 s de los campos derivados, con la pantalla congelada, y se
+// repetía ENTERO cada vez que se cargaba o descargaba un modelo. Las filas de un modelo dependen solo de su pieza del
+// inventario (linaje + huella: mismos bytes, mismas filas), así que su perfil se calcula una vez y se recuerda; el
+// del frente se arma sumando los de sus modelos EN SU ORDEN. Mismo resultado que perfilar todas las filas juntas:
+//   - llenos, relleno, formas, largo y palabras son sumas;
+//   - los valores distintos (con su tope) y los ejemplos se toman en el orden de las filas: el k-ésimo valor nuevo
+//     de un modelo está entre sus primeros MAX_DISTINTOS distintos, así que el tope por modelo no pierde ninguno;
+//   - el orden de los parámetros es el de su primera aparición, y «X» sin grupo se salta si en ALGÚN modelo está
+//     «Grupo::X» (un modelo solo salta por su cuenta lo que tiene su gemelo dentro: eso se salta también en total).
+// Banco: pruebas/planillaPerfil.porModelo.prueba.mjs (juez: perfilar todas las filas juntas).
+const MAX_TRAMOS_RECORDADOS = 48;
+const tramosRecordados = new Map();   // clave del tramo (linaje|huella|excluidas) -> { orden, acumuladores }
+
+function perfilDeTramo(filas, desde, hasta, analizar, excluir) {
+    const vistas = new Set();
+    for (let i = desde; i < hasta; i++) for (const k in filas[i]) if (!excluir?.has(k)) vistas.add(k);
+    const orden = [...vistas];
+    const conGrupo = conGrupoDe(orden);
+    const acumuladores = new Map();
+    for (const clave of orden) if (!sinPerfilar(clave, conGrupo)) acumuladores.set(clave, nuevoAcumulador());
+    acumularFilas(filas, desde, hasta, acumuladores, analizar);
+    return { orden, acumuladores };
+}
+
+/** Tramos que cubren TODAS las filas, seguidos, y cuyas filas son del modelo que dicen. Si no, se perfila todo junto. */
+function tramosValidos(filas, tramos) {
+    if (!Array.isArray(tramos) || !tramos.length || !Array.isArray(filas)) return false;
+    let esperado = 0;
+    for (const t of tramos) {
+        if (!t || typeof t.clave !== 'string' || !t.clave || t.desde !== esperado || !(t.hasta > t.desde)) return false;
+        if (t.linaje && (filas[t.desde]?.source_lineage !== t.linaje || filas[t.hasta - 1]?.source_lineage !== t.linaje)) return false;
+        esperado = t.hasta;
+    }
+    return esperado === filas.length;
+}
+
+function perfilarPorTramos(filas, tramos, excluir) {
+    const analizar = crearAnalizador();
+    const sufijo = excluir?.size ? `|${[...excluir].sort().join('|')}` : '';
+    const bloques = tramos.map(t => {
+        const clave = t.clave + sufijo;
+        let b = tramosRecordados.get(clave);
+        if (b) tramosRecordados.delete(clave);           // al final: el más reciente
+        else b = perfilDeTramo(filas, t.desde, t.hasta, analizar, excluir);
+        tramosRecordados.set(clave, b);
+        return b;
+    });
+    while (tramosRecordados.size > MAX_TRAMOS_RECORDADOS) tramosRecordados.delete(tramosRecordados.keys().next().value);
+    const vistas = new Set();
+    for (const b of bloques) for (const k of b.orden) vistas.add(k);
+    const lista = [...vistas];
+    const conGrupo = conGrupoDe(lista);
+    const acumuladores = new Map();
+    for (const clave of lista) {
+        if (sinPerfilar(clave, conGrupo)) continue;
+        const m = nuevoAcumulador();
+        for (const b of bloques) {
+            const a = b.acumuladores.get(clave);
+            if (!a) continue;
+            for (const f in a.formas) m.formas[f] += a.formas[f];
+            m.llenos += a.llenos; m.relleno += a.relleno; m.largo += a.largo; m.palabras += a.palabras;
+            for (const s of a.distintos) {
+                if (m.distintos.size >= MAX_DISTINTOS) break;
+                if (!m.distintos.has(s)) {
+                    m.distintos.add(s);
+                    if (m.ejemplos.length < 3) m.ejemplos.push(s);
+                }
+            }
+        }
+        acumuladores.set(clave, m);
+    }
+    return perfilesDe(acumuladores, filas.length || 1, lista);
+}
+
+/** Para las pruebas: olvidar los perfiles recordados. */
+export function olvidarPerfilesDeTramos() { tramosRecordados.clear(); }
+
+/**
+ * Perfil de cada parámetro sobre las filas dadas.
+ * [{ clave, nombre, llenos, cobertura, relleno, distintos, formas, forma, fraccion, largoMedio, ejemplos }]
+ *   forma     la que tienen ≥ 80 % de los valores con dato (sin contar el relleno), o 'mixto';
+ *   fraccion  la parte de los valores con dato que tiene esa forma.
+ * `tramos` (opcional): [{ clave, linaje, desde, hasta }], las filas de cada modelo (lib/inventarioPorModelo.js). Con
+ * ellos, el perfil de cada modelo se recuerda (ver arriba); sin ellos o si no cuadran, se perfila todo junto.
+ * `excluir` (opcional): claves que no existen para el perfil (los campos derivados que la Planilla escribe en las
+ * filas): el resultado es el de unas filas que no las tuvieran.
+ */
+export function perfilarCampos(filas, claves = null, { tramos = null, excluir = null } = {}) {
+    if (!claves && tramosValidos(filas, tramos)) return perfilarPorTramos(filas, tramos, excluir);
+    let lista = claves;
+    if (!lista) {
+        // Sin construir un arreglo con todas las claves de todas las filas (millones en una obra grande).
+        const vistas = new Set();
+        for (const f of filas) for (const k in f) vistas.add(k);
+        lista = [...vistas];
+    }
+    if (excluir?.size) lista = lista.filter(k => !excluir.has(k));
+    const conGrupo = conGrupoDe(lista);
+    const acumuladores = new Map();
+    for (const clave of lista) if (!sinPerfilar(clave, conGrupo)) acumuladores.set(clave, nuevoAcumulador());
+    acumularFilas(filas, 0, filas.length, acumuladores, crearAnalizador());
+    return perfilesDe(acumuladores, filas.length || 1, claves ? null : lista);
+}
+
+// LO QUE EL PERFIL YA VIO, PARA NO RECORRER OTRA VEZ LAS FILAS (29-nov-2026, docs/visor/78). Medido en el hospital
+// (151.000 filas): `deducirRoles` volvía a leer todas las filas por cada parámetro con forma de código (1,8 s) y los
+// campos derivados volvían a juntar todas las claves (1,6 s). Las dos cosas ya las tiene el perfil:
+//   - los valores distintos de un parámetro con forma de código (si no llegaron al tope): sus códigos son exactamente
+//     esos valores con forma de código (ningún relleno —NA, 0, -…— tiene forma de código; mismo recorte con trim);
+//   - las claves de las filas, en orden de primera aparición.
+const DISTINTOS_DE_CODIGO = new WeakMap();   // perfil -> Set de sus valores distintos
+const CLAVES_VISTAS = new WeakMap();          // lista de perfiles -> claves de las filas, en orden de aparición
+/** Las claves de las filas que se perfilaron (sin las excluidas), o null si se perfilaron unas claves dadas. */
+export const clavesVistas = perfiles => (perfiles && CLAVES_VISTAS.get(perfiles)) || null;
+
+function perfilesDe(acumuladores, total, lista = null) {
+    const perfiles = [];
     for (const [clave, { formas, distintos, ejemplos, llenos, relleno, largo, palabras }] of acumuladores) {
         if (!llenos && !relleno) continue;
         const [forma, n] = Object.entries(formas).sort((a, b) => b[1] - a[1])[0];
         const fraccion = llenos ? n / llenos : 0;
-        perfiles.push({
+        const perfil = {
             clave, nombre: nombreDe(clave), llenos, cobertura: llenos / total, relleno,
             distintos: distintos.size, formas, forma: fraccion >= 0.8 ? forma : 'mixto', fraccion,
             largoMedio: formas.texto ? largo / formas.texto : 0, palabrasMedia: formas.texto ? palabras / formas.texto : 0, ejemplos,
-        });
+        };
+        if (perfil.forma === 'codigo' && distintos.size < MAX_DISTINTOS) DISTINTOS_DE_CODIGO.set(perfil, distintos);
+        perfiles.push(perfil);
     }
+    if (lista) CLAVES_VISTAS.set(perfiles, lista);
     return perfiles;
 }
 
@@ -219,7 +331,10 @@ export function deducirRoles(filas, perfiles = perfilarCampos(filas), { itemizad
         for (const p of perfiles) {
             if (p.forma !== 'codigo') continue;
             const valores = new Set();
-            for (const f of filas) { const v = String(f[p.clave] ?? '').trim(); if (esCodigo(v)) valores.add(v); }
+            const vistos = DISTINTOS_DE_CODIGO.get(p);   // lo que el perfil ya vio (ver arriba); si no, se recorren
+            if (vistos) { for (const v of vistos) if (esCodigo(v)) valores.add(v); }
+            else for (const f of filas) { const v = String(f[p.clave] ?? '').trim(); if (esCodigo(v)) valores.add(v); }
+
             const dentro = [...valores].filter(v => itemizado.ubicar(v).tipo !== 'fuera').length;
             if (valores.size) enItemizado.set(p.clave, dentro / valores.size);
         }

@@ -67,10 +67,34 @@ function mismoContenido(fuente, espejo) {
     return true;
 }
 
+/** ¿El mapa de UN modelo tiene exactamente el contenido de su espejo? (lo mismo que `mismoContenido`, por modelo) */
+function mismoMapa(fuente, espejo, urn) {
+    const enFuente = Object.hasOwn(fuente || {}, urn), enEspejo = Object.hasOwn(espejo.mapas, urn);
+    if (enFuente !== enEspejo) return false;
+    if (!enFuente) return true;
+    const a = fuente[urn], b = espejo.mapas[urn];
+    if (!esObjeto(a) || !esObjeto(b)) return a === b;
+    let n = 0;
+    for (const clave in a) {
+        if (!Object.hasOwn(a, clave)) continue;
+        const valor = a[clave];
+        if (valor !== b[clave] || (valor === undefined && !Object.hasOwn(b, clave))) return false;
+        n++;
+    }
+    return n === espejo.cuentas.get(urn);
+}
+
 /**
  * `foto(fuentes, preparar?)`: `fuentes` es la lista de objetos de los que depende la foto (la Rosetta y, si hace
  * falta, otros mapas del mismo tipo). Devuelve la lista de copias congeladas. `preparar(...copias)` se aplica a copias
  * nuevas ANTES de congelarlas (p. ej. añadir marcas que solo ve Filtros), y solo cuando hay foto nueva.
+ *
+ * POR MODELO (29-nov-2026, docs/visor/78): cuando cambia un modelo (se carga, se descarga, termina de indexar), los
+ * mapas de los demás modelos se REUTILIZAN de la foto anterior —la misma copia congelada, con su misma huella— si
+ * su contenido en TODAS las fuentes es el mismo. Así quien recuerda algo por modelo (el índice de Filtros) sabe por
+ * la identidad del mapa que ese modelo no cambió. Contrato de `preparar`: lo que haga en el mapa de un modelo solo
+ * puede depender de los mapas de ESE modelo en las fuentes, y no debe tocar los mapas que lleguen ya congelados
+ * (son los reutilizados: ya se prepararon con el mismo contenido).
  */
 export function crearFotoDeRosetta() {
     let ultima = null;   // { espejos: [...], copias: [...] }
@@ -79,13 +103,43 @@ export function crearFotoDeRosetta() {
             && fuentes.every((f, i) => mismoContenido(f, ultima.espejos[i]))) {
             return ultima.copias;
         }
-        const espejos = fuentes.map(espejoDe);   // lo que había al hacer la foto, para comparar después
-        const copias = fuentes.map(copiar);
+        // Qué modelos siguen igual en todas las fuentes: sus copias (y sus espejos) se reutilizan.
+        const iguales = new Set();
+        if (ultima && ultima.espejos.length === fuentes.length) {
+            const urns = new Set(fuentes.flatMap(f => Object.keys(f || {})));
+            for (const urn of urns) {
+                if (fuentes.every((f, i) => mismoMapa(f, ultima.espejos[i], urn))) iguales.add(urn);
+            }
+        }
+        const espejos = fuentes.map((f, i) => {
+            if (!iguales.size) return espejoDe(f);
+            const anterior = ultima.espejos[i];
+            const mapas = {}, cuentas = new Map();
+            for (const urn of Object.keys(f || {})) {
+                const m = f[urn];
+                if (iguales.has(urn)) {
+                    mapas[urn] = anterior.mapas[urn];
+                    if (anterior.cuentas.has(urn)) cuentas.set(urn, anterior.cuentas.get(urn));
+                } else {
+                    mapas[urn] = esObjeto(m) ? { ...m } : m;
+                    if (esObjeto(m)) cuentas.set(urn, Object.keys(mapas[urn]).length);
+                }
+            }
+            return { mapas, cuentas, modelos: Object.keys(mapas).length };
+        });
+        const copias = fuentes.map((f, i) => {
+            const copia = {};
+            for (const urn of Object.keys(f || {})) {
+                const m = f[urn];
+                copia[urn] = iguales.has(urn) ? ultima.copias[i][urn] : (esObjeto(m) ? { ...m } : m);
+            }
+            return copia;
+        });
         preparar?.(...copias);
         for (const copia of copias) {
             for (const urn of Object.keys(copia)) {
                 const mapa = copia[urn];
-                if (!esObjeto(mapa)) continue;
+                if (!esObjeto(mapa) || Object.isFrozen(mapa)) continue;   // los reutilizados ya están congelados
                 Object.freeze(mapa);
                 huellas.set(mapa, 'r' + (++siguienteHuella));
             }

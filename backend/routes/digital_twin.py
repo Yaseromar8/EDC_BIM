@@ -356,6 +356,55 @@ def get_config_route():
             
     return jsonify(config)
 
+# CONJUNTOS DE MODELOS POR FRENTE (29-nov-2026, docs/visor/78, migración 54). Con el hospital entero (13 NWC) la
+# imagen tardaba 0,2–3,8 s en completarse tras cada movimiento; con 4 modelos, ~0,08 s (docs/visor/77). Como en ACC y
+# Tandem, se trabaja con conjuntos por disciplina y un conjunto por defecto del frente.
+#   GET  ?project=<frente>                          -> {conjuntos: [{id, nombre, modelos, porDefecto}]}
+#   POST {project, accion: 'guardar', nombre, modelos, id?}   -> crea o cambia (cualquiera con acceso a la obra)
+#   POST {project, accion: 'borrar', id}
+#   POST {project, accion: 'por_defecto', id | null}          -> solo el administrador de la obra
+# Con sesión (no es pública: la vista compartida no la necesita). Sin la migración 54: GET da [] y escribir, 503.
+@digital_twin_bp.route('/api/config/project/conjuntos', methods=['GET', 'POST'])
+def conjuntos_de_modelos_route():
+    import conjuntos_de_modelos as cm
+    from db import get_db_connection
+    from perimetro_de_obra import _es_admin_de_esta_obra
+    datos = request.get_json(silent=True) or {} if request.method == 'POST' else {}
+    proyecto = request.args.get('project') if request.method == 'GET' else datos.get('project')
+    if not isinstance(proyecto, str) or not proyecto.strip():
+        return jsonify({'error': 'Falta el frente.', 'code': 'SIN_FRENTE'}), 400
+    negativa = guardia_de_obra(proyecto, 'ver o guardar los conjuntos de modelos del frente')
+    if negativa:
+        return negativa
+    try:
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            if request.method == 'GET':
+                return jsonify({'conjuntos': cm.listar(cur, proyecto)}), 200
+            accion = datos.get('accion')
+            usuario_id = (getattr(g, 'current_user', None) or {}).get('id')
+            if accion == 'guardar':
+                cm.guardar(cur, proyecto, usuario_id, datos.get('nombre'), datos.get('modelos'), datos.get('id'))
+            elif accion == 'borrar':
+                cm.borrar(cur, proyecto, datos.get('id'))
+            elif accion == 'por_defecto':
+                if not _es_admin_de_esta_obra(g.current_user, proyecto):
+                    return jsonify({'error': 'Solo el administrador de la obra elige el conjunto por defecto del frente.',
+                                    'code': 'SOLO_ADMIN'}), 403
+                cm.poner_por_defecto(cur, proyecto, datos.get('id'))
+            else:
+                return jsonify({'error': 'Acción no válida.', 'code': 'ACCION_INVALIDA'}), 400
+            conn.commit()
+            return jsonify({'conjuntos': cm.listar(cur, proyecto)}), 200
+    except cm.Negativa as e:
+        return jsonify({'error': e.mensaje, 'code': e.codigo}), e.estado
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Petición no válida.', 'code': 'PETICION_INVALIDA'}), 400
+    except Exception:
+        traceback.print_exc()
+        return jsonify({'error': 'No se pudieron leer o guardar los conjuntos.', 'code': 'ERROR'}), 500
+
+
 @digital_twin_bp.route('/api/projects/<path:project_id>/frentes', methods=['GET'])
 def list_project_frentes(project_id):
     """Lista los frentes reales de un proyecto (agrupaciones de modelos).

@@ -20,6 +20,19 @@ import { leerInventarioPorFilas } from './inventarioPorFilas.js';
 
 export const CACHE_DE_PIEZAS = 'alephia-inventario-piezas-v1';
 
+// Qué filas son de cada modelo, por inventario devuelto: [{ clave: 'linaje|huella', linaje, desde, hasta }]. Lo usa
+// la Planilla para recordar el perfil de cada modelo (docs/visor/78): misma pieza, mismas filas.
+const TRAMOS = new WeakMap();
+export const tramosDelInventario = filas => (filas && TRAMOS.get(filas)) || null;
+
+// CARGAR O DESCARGAR UN MODELO SIN RELEER LOS DEMÁS (29-nov-2026, docs/visor/78). Cada modelo se normaliza por su
+// cuenta y se recuerdan sus filas y su esquema junto al inventario devuelto. La siguiente carga (`previo` = ese
+// inventario) reutiliza los modelos con la MISMA pieza (linaje + huella) y solo lee los demás: quitar un modelo no
+// lee nada, añadir uno lee ese, y tras una extracción solo el que cambió. Mismo resultado que leerlos todos: las filas
+// de un modelo dependen solo de su pieza, van en el orden de la lista, y el esquema se une en ese orden (primera
+// aparición, como lo arma un único normalizador). Banco: pruebas/inventarioPorModelo.prueba.mjs (§ reutilizar).
+const BLOQUES = new WeakMap();   // mappedData -> Map(clave -> { filas, schemaMap })
+
 export class PiezaCaducada extends Error {
     constructor(nombre) {
         super(`El inventario de ${nombre} cambió mientras se cargaba.`);
@@ -58,8 +71,10 @@ async function abrirCaja(cajas) {
  *   pedir(url, opciones)      -> Response (apiFetch: lleva la sesión)
  *   cajas                     -> la Cache API (`window.caches`) o null
  *   alAvanzar({hecho,total,nombre,desdeCache}) -> opcional, tras cada modelo
+ *   soloLinajes            -> opcional: Set de linajes; solo esos modelos (los CARGADOS en el visor, docs/visor/78)
  */
-export async function cargarInventarioPorModelo({ base, obraId, pedir, cajas, normalizeRevitCategory, alAvanzar }) {
+export async function cargarInventarioPorModelo({ base, obraId, pedir, cajas, normalizeRevitCategory, alAvanzar,
+                                                  soloLinajes = null, previo = null }) {
     if (typeof DecompressionStream === 'undefined') return null;
     let respuesta;
     try {
@@ -72,7 +87,8 @@ export async function cargarInventarioPorModelo({ base, obraId, pedir, cajas, no
     if (!lista) return null;
 
     const caja = await abrirCaja(cajas);
-    const normalizador = crearNormalizador(normalizeRevitCategory);
+    const valores = new Map();   // un normalizador por modelo, pero los textos repetidos siguen siendo una sola cadena
+    const previos = (previo && BLOQUES.get(previo)) || null;
     const guardados = [];
     let desdeCache = 0;
 
@@ -89,21 +105,52 @@ export async function cargarInventarioPorModelo({ base, obraId, pedir, cajas, no
         return { respuesta: r, desdeCache: false };
     };
 
-    const modelos = lista.modelos;
-    let siguiente = modelos.length ? obtener(modelos[0]) : null;
+    // Solo los modelos cargados en el visor (docs/visor/78): los demás no se bajan ni se normalizan. La caché de sus
+    // piezas NO se toca: siguen valiendo para cuando se vuelvan a cargar.
+    const modelos = soloLinajes instanceof Set ? lista.modelos.filter(m => soloLinajes.has(m.linaje)) : lista.modelos;
+    const claveDe = m => `${m.linaje}|${m.huella}`;
+    const porLeer = modelos.filter(m => !previos?.has(claveDe(m)));
+    let siguiente = porLeer.length ? obtener(porLeer[0]) : null;
+    let leido = 0;
+    const bloques = [];
     for (let i = 0; i < modelos.length; i++) {
+        const m = modelos[i], clave = claveDe(m);
+        const ya = previos?.get(clave);
+        if (ya) {                                  // la misma pieza ya está en memoria: sus filas, tal cual
+            bloques.push({ clave, linaje: m.linaje, ...ya });
+            desdeCache += 1;
+            alAvanzar?.({ hecho: i + 1, total: modelos.length, nombre: m.nombre, desdeCache: true });
+            continue;
+        }
         const actual = await siguiente;
-        siguiente = i + 1 < modelos.length ? obtener(modelos[i + 1]) : null;   // la siguiente ya se pide
+        leido += 1;
+        siguiente = leido < porLeer.length ? obtener(porLeer[leido]) : null;   // la siguiente ya se pide
         siguiente?.catch(() => { /* se ve al esperarla */ });
+        const normalizador = crearNormalizador(normalizeRevitCategory, { valores });
         const filas = new Response(actual.respuesta.body.pipeThrough(new DecompressionStream('gzip')));
         const { vacio } = await leerInventarioPorFilas(filas, normalizador.fila);
-        if (vacio) throw new Error(`El inventario de ${modelos[i].nombre || modelos[i].linaje} llegó vacío.`);
+        if (vacio) throw new Error(`El inventario de ${m.nombre || m.linaje} llegó vacío.`);
+        const { mappedData, schemaMap } = normalizador.fin();
+        bloques.push({ clave, linaje: m.linaje, filas: mappedData, schemaMap });
         if (actual.desdeCache) desdeCache += 1;
-        alAvanzar?.({ hecho: i + 1, total: modelos.length, nombre: modelos[i].nombre, desdeCache: actual.desdeCache });
+        alAvanzar?.({ hecho: i + 1, total: modelos.length, nombre: m.nombre, desdeCache: actual.desdeCache });
     }
     await Promise.all(guardados);
-    if (caja) await olvidarPiezasViejas(caja, modelos);
-    return { ...normalizador.fin(), pendientes: Array.isArray(lista.pendientes) ? lista.pendientes : [],
+    if (caja) await olvidarPiezasViejas(caja, lista.modelos);   // la lista ENTERA: lo no cargado también es vigente
+
+    // Unir: filas en el orden de la lista; esquema por primera aparición (cada entrada copiada: quien la retoque no
+    // toca la de otra carga).
+    const mappedData = [], schemaMap = {}, tramos = [], recordados = new Map();
+    for (const b of bloques) {
+        const desde = mappedData.length;
+        for (const f of b.filas) mappedData.push(f);
+        if (b.filas.length) tramos.push({ clave: b.clave, linaje: b.linaje, desde, hasta: mappedData.length });
+        for (const k in b.schemaMap) if (!schemaMap[k]) schemaMap[k] = { ...b.schemaMap[k] };
+        recordados.set(b.clave, { filas: b.filas, schemaMap: b.schemaMap });
+    }
+    TRAMOS.set(mappedData, tramos);
+    BLOQUES.set(mappedData, recordados);
+    return { mappedData, schemaMap, pendientes: Array.isArray(lista.pendientes) ? lista.pendientes : [],
              modelos: modelos.length, desdeCache };
 }
 

@@ -115,3 +115,12 @@ export function markInventoryRevision() {
 export function inventoryRevision() {
     return _revision;
 }
+
+// LAS CLAVES QUE SE ESCRIBEN EN SITIO (29-nov-2026, docs/visor/78). Las filas de un modelo se reutilizan entre cargas y
+// quien calcula algo sobre ellas por modelo (el índice de Filtros) recuerda sus claves. Una fila solo cambia de claves
+// de dos maneras: la rejilla crea una fila NUEVA al editar (se nota por la identidad de la fila), o alguien escribe
+// claves en la MISMA fila (los campos derivados de la Planilla). Quien haga lo segundo lo declara aquí, y esas claves
+// se miran siempre en las filas, nunca se recuerdan.
+const _clavesEnSitio = new Set();
+export function declararClavesEscritasEnSitio(claves) { for (const k of claves || []) _clavesEnSitio.add(String(k)); }
+export const clavesEscritasEnSitio = () => _clavesEnSitio;

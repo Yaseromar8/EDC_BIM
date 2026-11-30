@@ -15,6 +15,9 @@ const TandemSidebar = ({
     sidebarWidth,
     setSidebarWidth,
     models,
+    // Todos los modelos del frente y los conjuntos (docs/visor/78): `models` son solo los cargados.
+    modelosDelFrente,
+    conjuntosModelos,
     activeModelUrn,
     hiddenModelUrns,
     dynamicFilterBuckets,
@@ -187,7 +190,8 @@ const TandemSidebar = ({
 
             {activePanel === 'files' && (
                 <SourceFilesPanel
-                    models={models}
+                    models={modelosDelFrente || models}
+                    conjuntosModelos={conjuntosModelos}
                     hiddenModels={hiddenModelUrns}
                     onImport={() => setImportModalOpen(true)}
                     onRemove={removeModel}

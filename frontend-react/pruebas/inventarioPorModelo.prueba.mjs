@@ -2,7 +2,7 @@
 //   node frontend-react/pruebas/inventarioPorModelo.prueba.mjs
 // Servidor y Cache API simulados; el normalizador, el lector por filas y la descompresión son los REALES.
 import zlib from 'node:zlib';
-import { cargarInventarioPorModelo, urlDePieza, PiezaCaducada, CACHE_DE_PIEZAS, olvidarInventarioLocal } from '../src/lib/inventarioPorModelo.js';
+import { cargarInventarioPorModelo, urlDePieza, PiezaCaducada, CACHE_DE_PIEZAS, olvidarInventarioLocal, tramosDelInventario } from '../src/lib/inventarioPorModelo.js';
 import { inventarioDeRespuesta } from '../src/lib/inventarioPorFilas.js';
 
 let ok = 0, mal = 0;
@@ -70,6 +70,13 @@ const cargar = (s, cajas, extra = {}) => cargarInventarioPorModelo({ base: BASE,
   caso('70 filas', r.mappedData.length === 70);
   caso('avance en el orden de la lista', JSON.stringify(avances.map(a => [a.hecho, a.total, a.nombre, a.desdeCache])) === JSON.stringify([[1, 2, 'AR.nwc', false], [2, 2, 'PL.nwc', false]]));
   caso('sin pendientes: lista vacía', Array.isArray(r.pendientes) && r.pendientes.length === 0);
+  // Qué filas son de cada modelo (docs/visor/78): seguidas, en el orden de la lista, con su linaje y su huella.
+  const t = tramosDelInventario(r.mappedData);
+  caso('tramos: uno por modelo, seguidos y hasta la última fila',
+    JSON.stringify(t) === JSON.stringify([{ clave: `${LA}|hA1`, linaje: LA, desde: 0, hasta: filasA.length },
+                                          { clave: `${LB}|hB1`, linaje: LB, desde: filasA.length, hasta: 70 }]), JSON.stringify(t));
+  caso('tramos: cada fila es del linaje que dice su tramo', t.every(x => r.mappedData.slice(x.desde, x.hasta).every(f => f.source_lineage === x.linaje)));
+  caso('otro arreglo no tiene tramos', tramosDelInventario([...r.mappedData]) === null && tramosDelInventario(null) === null);
 }
 
 // 2 · Segunda apertura: todo de la caché, solo se pide la lista
@@ -183,6 +190,71 @@ const cargar = (s, cajas, extra = {}) => cargarInventarioPorModelo({ base: BASE,
   caso('al cerrar sesión la caché de piezas desaparece', !cajas.tiendas.has(CACHE_DE_PIEZAS));
   await olvidarInventarioLocal(null);
   caso('sin Cache API no falla', true);
+}
+
+// 12 · Solo los modelos cargados en el visor (docs/visor/78); la caché de los demás no se toca
+{
+  const s = servidor(), cajas = cajasSimuladas();
+  await cargar(s, cajas);                                    // las dos piezas a la caché
+  s.pedidas.length = 0;
+  const r = await cargar(s, cajas, { soloLinajes: new Set([LB]) });
+  caso('solo el modelo cargado entra en el inventario', r.mappedData.length === 30 && r.mappedData.every(f => f.source_lineage === LB));
+  caso('el no cargado no se pide', !s.pedidas.some(u => u.includes(encodeURIComponent(LA))));
+  caso('la pieza del no cargado sigue en la caché', [...cajas.tiendas.get(CACHE_DE_PIEZAS).keys()].some(u => u.includes('hA1')));
+  const vacio = await cargar(s, cajas, { soloLinajes: new Set(['otro']) });
+  caso('ningún cargado con inventario: inventario vacío, sin error', vacio.mappedData.length === 0 && vacio.modelos === 0);
+}
+
+// § reutilizar (docs/visor/78): con `previo`, los modelos con la misma pieza no se leen; el resultado es el de leerlos.
+{
+  const piezas = s => s.pedidas.filter(u => u.includes('linaje='));
+  const s = servidor(), cajas = cajasSimuladas();
+  const ambos = await cargar(s, cajas);
+  const soloA = await cargar(servidor(), cajasSimuladas(), { soloLinajes: new Set([LA]) });
+
+  // Quitar B: no se lee ninguna pieza (ni de la caché), y queda igual que cargar solo A.
+  s.pedidas.length = 0;
+  const sinB = await cargar(s, cajas, { soloLinajes: new Set([LA]), previo: ambos.mappedData });
+  caso('quitar un modelo: ninguna pieza pedida', piezas(s).length === 0);
+  caso('quitar un modelo: igual que cargar solo lo que queda', huella(sinB) === huella(soloA));
+  caso('quitar un modelo: las filas que quedan son las mismas (no copias)', sinB.mappedData.every((f, i) => f === ambos.mappedData[i]));
+  caso('quitar un modelo: tramos al día', JSON.stringify(tramosDelInventario(sinB.mappedData)) === JSON.stringify([{ clave: `${LA}|hA1`, linaje: LA, desde: 0, hasta: 40 }]));
+  caso('quitar un modelo: cuenta como «desde la caché»', sinB.desdeCache === 1 && sinB.modelos === 1);
+
+  // Volver a añadir B a partir de «solo A»: solo se lee B, y queda igual que cargar los dos.
+  const s2 = servidor(), cajas2 = cajasSimuladas();
+  const a2 = await cargar(s2, cajas2, { soloLinajes: new Set([LA]) });
+  s2.pedidas.length = 0;
+  const conB = await cargar(s2, cajas2, { previo: a2.mappedData });
+  caso('añadir un modelo: solo se pide ese', piezas(s2).length === 1 && piezas(s2)[0].includes(encodeURIComponent(LB)));
+  caso('añadir un modelo: igual que cargar los dos (filas, orden, valores y esquema)', huella(conB) === huella(ambos));
+  caso('añadir un modelo: tramos al día', JSON.stringify(tramosDelInventario(conB.mappedData).map(t => [t.desde, t.hasta])) === '[[0,40],[40,70]]');
+
+  // Añadir A delante de B (el orden de la lista manda, no el de llegada).
+  const s3 = servidor(), cajas3 = cajasSimuladas();
+  const b3 = await cargar(s3, cajas3, { soloLinajes: new Set([LB]) });
+  const conA = await cargar(s3, cajas3, { previo: b3.mappedData });
+  caso('añadir el primero de la lista: mismo orden que cargar los dos', huella(conA) === huella(ambos));
+
+  // Versión nueva de B tras una extracción: A se reutiliza, B se lee.
+  const s4 = servidor(), cajas4 = cajasSimuladas();
+  const v1 = await cargar(s4, cajas4);
+  s4.huellas[LB] = 'hB2';
+  s4.filas[LB] = filasB.slice(0, 10);
+  s4.pedidas.length = 0;
+  const v2 = await cargar(s4, cajas4, { previo: v1.mappedData });
+  caso('versión nueva: solo se pide la pieza que cambió', piezas(s4).length === 1 && piezas(s4)[0].includes('huella=hB2'));
+  caso('versión nueva: A reutilizado, B nuevo', v2.mappedData.length === 50 && v2.mappedData[0] === v1.mappedData[0] && v2.mappedData[40] !== v1.mappedData[40]);
+
+  // Un `previo` que no salió de aquí (o null): se lee todo, como siempre.
+  const s5 = servidor(), cajas5 = cajasSimuladas();
+  const r5 = await cargar(s5, cajas5, { previo: [...ambos.mappedData] });
+  caso('previo ajeno: se leen todas las piezas', piezas(s5).length === 2 && huella(r5) === huella(ambos));
+
+  // El esquema devuelto es una copia: retocarlo no cambia el de la carga siguiente.
+  sinB.schemaMap[Object.keys(sinB.schemaMap)[0]].name = 'retocado';
+  const otra = await cargar(s, cajas, { soloLinajes: new Set([LA]), previo: sinB.mappedData });
+  caso('el esquema de cada carga es suyo', huella(otra) === huella(soloA));
 }
 
 console.log(`${ok}/${ok + mal} ${mal ? 'CON FALLAS' : 'OK'}`);

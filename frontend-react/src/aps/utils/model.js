@@ -2,7 +2,7 @@
 // Se reutiliza el derivador que ya existe en vez de escribir otro.
 import { linajeDeUrn } from '../../lib/savedViewV2.js';
 import { knownPropertyNames, legacyAliasAllowed } from '../../lib/filterPropertyIdentity.js';
-import { inventoryRowKey } from '../../lib/inventoryIdentity.js';
+import { inventoryRowKey, clavesEscritasEnSitio } from '../../lib/inventoryIdentity.js';
 import { huellaDeMapaInmutable } from '../../lib/fotoDeRosetta.js';
 
 /**
@@ -421,7 +421,62 @@ const _rosettaFingerprint = (r) => {
     }));
 };
 
-function _buildFacetIndex(allData, rosettaToExtIdReversed) {
+// LOS NOMBRES DE PROPIEDAD, POR MODELO (29-nov-2026, docs/visor/78; Filters reabierto con autorización del dueño).
+// `knownPropertyNames` recorría todas las claves de todas las filas en cada índice nuevo: 0,9–1,4 s con las 151.000
+// piezas del hospital, una vez por cada modelo que se carga o descarga. Las claves de las filas de un modelo se
+// recuerdan por su tramo (lib/inventarioPorModelo.js) mientras sus filas sean LAS MISMAS (se comprueba fila a fila por
+// identidad: una edición de la rejilla crea filas nuevas y ese modelo se vuelve a mirar). Las claves que alguien
+// escribe en sitio (inventoryIdentity.declararClavesEscritasEnSitio: los campos derivados de la Planilla) no se
+// recuerdan: se buscan en las filas cada vez. Mismo resultado: el mismo conjunto de claves, y los nombres solo se usan
+// por pertenencia (`legacyAliasAllowed`), no por orden.
+// Solo se guardan los modelos de la lista actual: guardar las filas de un modelo descargado impediría liberar su
+// memoria (y no serviría: al volver a cargarlo, sus filas son objetos nuevos).
+const _clavesPorTramo = new Map();   // clave del tramo -> { filas: [referencias], claves: Set }
+// Las filas preparadas de cada tramo (ver `_buildFacetIndex`). Mismas reglas que la de nombres: solo los modelos de la
+// lista actual.
+const _filasPorTramo = new Map();    // clave del tramo -> { filas, resultados, dependencias }
+const SIN_RESOLVER = 1, PREPARADA = 3;
+/** Para las pruebas: de qué tramos se guardan filas preparadas. */
+export const _tramosConFilasPreparadas = () => [..._filasPorTramo.keys()];
+/** Para las pruebas: de qué tramos se guardan claves (y con ellas, referencias a sus filas). */
+export const _tramosConClavesGuardadas = () => [..._clavesPorTramo.keys()];
+
+function _tramosValidos(allData, tramos) {
+    if (!Array.isArray(tramos) || !tramos.length) return false;
+    let esperado = 0;
+    for (const t of tramos) {
+        if (!t || typeof t.clave !== 'string' || t.desde !== esperado || !(t.hasta > t.desde)) return false;
+        esperado = t.hasta;
+    }
+    return esperado === allData.length;
+}
+
+export function _nombresDePropiedad(allData, tramos) {
+    if (!_tramosValidos(allData, tramos)) return knownPropertyNames(allData);
+    const enSitio = clavesEscritasEnSitio();
+    const claves = new Set();
+    for (const t of tramos) {
+        let b = _clavesPorTramo.get(t.clave);
+        const n = t.hasta - t.desde;
+        let mismas = !!b && b.filas.length === n;
+        for (let i = 0; mismas && i < n; i++) if (b.filas[i] !== allData[t.desde + i]) mismas = false;
+        if (!mismas) {
+            const propias = new Set();
+            for (let i = t.desde; i < t.hasta; i++) for (const k of Object.keys(allData[i] || {})) if (!enSitio.has(k)) propias.add(k);
+            b = { filas: allData.slice(t.desde, t.hasta), claves: propias };
+        }
+        _clavesPorTramo.set(t.clave, b);
+        for (const k of b.claves) claves.add(k);
+    }
+    const vigentes = new Set(tramos.map(t => t.clave));
+    for (const clave of [..._clavesPorTramo.keys()]) if (!vigentes.has(clave)) _clavesPorTramo.delete(clave);
+    for (const k of enSitio) {
+        for (let i = 0; i < allData.length; i++) if (Object.hasOwn(allData[i] || {}, k)) { claves.add(k); break; }
+    }
+    return knownPropertyNames([], [...claves]);
+}
+
+function _buildFacetIndex(allData, rosettaToExtIdReversed, tramos = null) {
     // POR LINAJE, NO POR "EL PRIMERO QUE LO TENGA".
     //
     // Antes habia un fallback global externalId -> {dbId, urn} que se quedaba
@@ -455,12 +510,18 @@ function _buildFacetIndex(allData, rosettaToExtIdReversed) {
     const rows = [];
     const unresolved = [];
     const vistos = new Set();
-    for (let i = 0; i < allData.length; i++) {
-        const row = allData[i];
+
+    // LAS FILAS PREPARADAS, POR MODELO (29-nov-2026, docs/visor/78). Resolver cada fila contra la Rosetta y calcular su
+    // `rowKey` costaba ~0,5 s con 151.000 piezas en CADA índice nuevo, aunque solo hubiera cambiado un modelo. Por cada
+    // tramo (las filas de un modelo, lib/inventarioPorModelo.js) se recuerda lo que salió de cada fila —no participa,
+    // sin resolver o fila preparada— y se reutiliza si son LAS MISMAS filas (identidad, una a una)
+    // y la Rosetta de la que dependió es la MISMA (el mapa de su URN y el del respaldo por linaje, por identidad: la
+    // foto de Filtros reutiliza el mapa de un modelo que no cambió, lib/fotoDeRosetta.js). Después se recorren los
+    // resultados EN ORDEN con un único `vistos`, como el bucle de siempre: un elemento repetido cuenta una vez.
+    const resultadoDeFila = (row) => {
         const extId = row.dbId;
         const rawUrn = row.source_urn || row.model_urn;
         const safeUrn = _safeUrn(rawUrn);
-
 
         // Resolver dbId del viewer (rosetta directa o fallback global)
         //
@@ -491,25 +552,18 @@ function _buildFacetIndex(allData, rosettaToExtIdReversed) {
             } else {
                 const nodeType = row._nodeType || row['__node__::__node_type__'] || row.__node_type__;
                 if ((urnDict || mismoDocumento) && (!nodeType || nodeType === 'instance'))
-                    unresolved.push(_safeUrn(mismoDocumento?.urn || rawUrn));
-                continue; // no existe en ningún modelo cargado → no participa
+                    return { tipo: SIN_RESOLVER, urn: _safeUrn(mismoDocumento?.urn || rawUrn) };
+                return null; // no existe en ningún modelo cargado → no participa
             }
         }
-        if (!Number.isFinite(Number(viewerDbId))) {
-            unresolved.push(effectiveModelUrn);
-            continue;
-        }
+        if (!Number.isFinite(Number(viewerDbId))) return { tipo: SIN_RESOLVER, urn: effectiveModelUrn };
 
         // UN ELEMENTO CUENTA UNA VEZ. El inventario puede traer la misma fila
         // repetida --un refresco solapado, una reextraccion-- y contar por fila
         // inflaba los contadores y devolvia el mismo dbId dos veces en las
         // coincidencias. La identidad es (documento, externalId): dos Sources
         // distintas que compartan externalId siguen siendo dos elementos.
-        const claveDeElemento = safeUrn + '\u0000' + extId;
-        if (vistos.has(claveDeElemento)) continue;
-        vistos.add(claveDeElemento);
-
-        rows.push({
+        return { tipo: PREPARADA, clave: safeUrn + '\u0000' + extId, preparada: {
             externalId: String(extId),
             rowKey: inventoryRowKey(row),
             row,
@@ -518,7 +572,56 @@ function _buildFacetIndex(allData, rosettaToExtIdReversed) {
             rawUrn,
             safeUrn,
             sourceVal: String(rawUrn).trim(),
+        } };
+    };
+    // De qué partes de la Rosetta depende el resultado de una fila: el mapa de su URN y el respaldo de su linaje.
+    const dependenciaDe = (row) => {
+        const rawUrn = row.source_urn || row.model_urn;
+        const urnDict = rosettaToExtIdReversed
+            && (rosettaToExtIdReversed[rawUrn] || rosettaToExtIdReversed[_safeUrn(rawUrn)]);
+        const linaje = linajeDeUrn(rawUrn);
+        const respaldo = linaje ? byLinaje.get(linaje) : null;
+        return { rawUrn, urnDict: urnDict || null, respaldoMapa: respaldo ? respaldo.mapping : respaldo ?? null,
+                 respaldoUrn: respaldo ? respaldo.urn : null };
+    };
+    const mismaDependencia = (d) => {
+        const ahora = dependenciaDe({ source_urn: d.rawUrn });
+        return ahora.urnDict === d.urnDict && ahora.respaldoMapa === d.respaldoMapa && ahora.respaldoUrn === d.respaldoUrn;
+    };
+    const resultadosDeTramo = (desde, hasta) => {
+        const resultados = [], dependencias = new Map();
+        for (let i = desde; i < hasta; i++) {
+            const row = allData[i];
+            const rawUrn = row.source_urn || row.model_urn;
+            if (!dependencias.has(rawUrn)) dependencias.set(rawUrn, dependenciaDe(row));
+            resultados.push(resultadoDeFila(row));
+        }
+        return { filas: allData.slice(desde, hasta), resultados, dependencias: [...dependencias.values()] };
+    };
+    let partes;
+    if (_tramosValidos(allData, tramos)) {
+        partes = tramos.map(t => {
+            const b = _filasPorTramo.get(t.clave);
+            const n = t.hasta - t.desde;
+            let vale = !!b && b.filas.length === n && b.dependencias.every(mismaDependencia);
+            for (let i = 0; vale && i < n; i++) if (b.filas[i] !== allData[t.desde + i]) vale = false;
+            const parte = vale ? b : resultadosDeTramo(t.desde, t.hasta);
+            _filasPorTramo.set(t.clave, parte);
+            return parte;
         });
+        const vigentes = new Set(tramos.map(t => t.clave));
+        for (const clave of [..._filasPorTramo.keys()]) if (!vigentes.has(clave)) _filasPorTramo.delete(clave);
+    } else {
+        partes = [{ resultados: allData.map(resultadoDeFila) }];
+    }
+    for (const { resultados } of partes) {
+        for (const r of resultados) {
+            if (!r) continue;
+            if (r.tipo === SIN_RESOLVER) { unresolved.push(r.urn); continue; }
+            if (vistos.has(r.clave)) continue;
+            vistos.add(r.clave);
+            rows.push(r.preparada);
+        }
     }
 
     // `Map` y no un objeto para los VALORES: un elemento cuyo valor es `constructor`, `toString` o `__proto__` es un
@@ -559,10 +662,10 @@ function _buildFacetIndex(allData, rosettaToExtIdReversed) {
         }
         return scope;
     };
-    return { rows, valor, urnsConValor, unresolved, propertyNames: knownPropertyNames(allData) };
+    return { rows, valor, urnsConValor, unresolved, propertyNames: _nombresDePropiedad(allData, tramos) };
 }
 
-export function calculateBucketsFromPostgres(allData, filterProperties, filterSelections, rosettaToExtIdReversed, hiddenModelUrns = [], datasetRevision = null, schema = []) {
+export function calculateBucketsFromPostgres(allData, filterProperties, filterSelections, rosettaToExtIdReversed, hiddenModelUrns = [], datasetRevision = null, schema = [], tramos = null) {
     // allData is array of objects: { dbId: 'UUID', model_urn: 'URN', <PropName>: 'Value', ... }
     // rosettaToExtIdReversed: URN -> ExternalId -> dbId
     // hiddenModelUrns: array of URNs que el usuario ocultó en Sources (formato React/raw)
@@ -590,7 +693,7 @@ export function calculateBucketsFromPostgres(allData, filterProperties, filterSe
             revision: cacheUtilizable ? datasetRevision : null,
             allData,
             rosettaFp,
-            prepared: _buildFacetIndex(allData, rosettaToExtIdReversed),
+            prepared: _buildFacetIndex(allData, rosettaToExtIdReversed, tramos),
         };
     }
     const { rows: preparedRows, valor, urnsConValor } = _facetCache.prepared;

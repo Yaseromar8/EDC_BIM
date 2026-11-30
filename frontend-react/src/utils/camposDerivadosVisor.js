@@ -14,6 +14,7 @@
 import { itemizadoDeObra } from './itemizadoDeObraVisor';
 import { markInventoryRevision } from '../lib/inventoryIdentity';
 import { aplicarDerivados, esquemaDerivado } from '../lib/camposDerivados';
+import { tramosDelInventario } from '../lib/inventarioPorModelo.js';
 
 let contexto = null;     // { scope, huella, version, roles, dic, porEstado, aplicados, ms } o null
 const oyentes = new Set();
@@ -34,7 +35,7 @@ export function aplicarAlInventario(filas, scope) {
         if (habia) publicar();
         return null;
     }
-    const r = aplicarDerivados(filas, itemizado);
+    const r = aplicarDerivados(filas, itemizado, { tramos: tramosDelInventario(filas) });
     contexto = itemizado ? { scope, huella: itemizado.huella, version: itemizado.version, ...r } : null;
     if (itemizado) console.log(`[Planilla] campos derivados: ${r.aplicados} elementos en ${r.ms} ms (itemizado v${itemizado.version})`);
     publicar();

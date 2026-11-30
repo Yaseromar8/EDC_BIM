@@ -59,17 +59,24 @@ export function calculateFilterResult(state, snapshot, revision) {
     result.coverage = { rows: snapshot.rows.length, requiredModels: visible.length,
         readyModels: visible.filter(m => m.ready).length };
     if (visible.some(m => !m.ready)) return finish('pending', 'MODEL_COVERAGE_PENDING');
-    const known = new Set(state.schema.map(p => typeof p === 'string' ? p : p.id));
-    for (const k of clavesCualificadasDe(snapshot.rows, snapshot.datasetRevision)) known.add(k);
+    // Las claves de las filas solo deciden algo si una propiedad filtrada NO está en el esquema: solo entonces se juntan
+    // (29-nov-2026, docs/visor/78). Recorrerlas costaba 1,2 s con 151.000 piezas en cada inventario nuevo (al cargar o
+    // descargar un modelo) aunque no hubiera ningún filtro. Mismo veredicto que juntarlas siempre.
+    let known = null, conClavesDeFilas = false;
     for (const [prop, values] of Object.entries(state.filterSelections || {})) {
-        if (values?.length && prop !== 'Standard::Sources' && !known.has(prop))
-            return finish('invalid', 'PROPERTY_UNAVAILABLE');
+        if (!values?.length || prop === 'Standard::Sources') continue;
+        known ??= new Set(state.schema.map(p => typeof p === 'string' ? p : p.id));
+        if (!known.has(prop) && !conClavesDeFilas) {
+            for (const k of clavesCualificadasDe(snapshot.rows, snapshot.datasetRevision)) known.add(k);
+            conClavesDeFilas = true;
+        }
+        if (!known.has(prop)) return finish('invalid', 'PROPERTY_UNAVAILABLE');
     }
     const rosetta = Object.fromEntries(required.map(m => [m.modelUrn, snapshot.rosetta?.[m.modelUrn] ||
         snapshot.rosetta?.[_safeUrn(m.modelUrn)] || {}]));
     const computed = calculateBucketsFromPostgres(snapshot.rows, state.filterProperties || [],
         state.filterSelections || {}, rosetta, state.hiddenModelUrns || [],
-        snapshot.datasetRevision, state.schema);
+        snapshot.datasetRevision, state.schema, snapshot.tramos || null);
     result.facets = computed.buckets;
     Object.assign(result.coverage, computed.coverage);
     if (computed.coverage.unresolvedRows) {
@@ -169,6 +176,24 @@ export function createFilterController({ snapshot, publish, apply, progress = ()
             if (!isCurrent(requestedRevision)) return requestedRevision;
             progress({revision,phase:'requested'});
             if (!queued) { queued = true; schedule(run); }
+            return revision;
+        },
+        // ESPERAR AL INVENTARIO QUE YA VIENE (29-nov-2026, docs/visor/78). Al cargar o descargar un modelo, el
+        // inventario nuevo llega segundos después; calcular antes mezclaba el inventario viejo con la lista nueva de
+        // modelos y ese resultado se tiraba al llegar el nuevo (2,4 s de cálculo perdido, medido en el hospital).
+        // Aplazar guarda la intención y publica PENDIENTE («Actualizando filtros…»), sin calcular: el próximo pedido
+        // (el del inventario nuevo) calcula una sola vez, porque la firma queda anulada.
+        aplazar(patch = {}) {
+            if (disposed) return revision;
+            state = structuredClone({ ...state, ...patch });
+            signature = null;
+            revision = ++nextRevision;
+            cancelled = false;
+            current = freezeResult({ revision, scopeId:state.scopeId, status:'pending',
+                hasActivePredicates:activePredicates(state.filterSelections), matches:null, matchesByModel:null,
+                facets:{}, coverage:{}, diagnostics:[{ code:'INVENTORY_PENDING' }] });
+            publish(current);
+            progress({ revision, phase:'requested' });
             return revision;
         },
         getResult: () => current,

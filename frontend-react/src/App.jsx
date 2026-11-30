@@ -2,6 +2,7 @@ import { INVENTORY_IDENTITY_FORMAT, INVENTORY_INTERNAL_KEYS, withInventoryIdenti
 import { inventarioDeRespuesta } from './lib/inventarioPorFilas';
 import { pendientesDeVersion, textoDePendientes } from './lib/inventarioPendiente.js';
 import { cargarInventarioPorModelo, PiezaCaducada, olvidarInventarioLocal } from './lib/inventarioPorModelo.js';
+import { useConjuntosDeModelos } from './lib/useConjuntosDeModelos.js';
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { urlInventario, enlaceCompartido } from './utils/enlaceCompartido';
 import './App.css';
@@ -618,10 +619,10 @@ const BACKEND_URL = (typeof window !== 'undefined' && window.Capacitor && window
 // huella, guardada comprimida en la Cache API: abrir otra vez no baja nada, y una versión nueva de un NWC baja solo ese
 // NWC. El resultado es exactamente el de /api/inventory. null = no se puede (enlace compartido, servidor anterior,
 // navegador sin DecompressionStream, fallo de red): quien llama usa entonces la lectura del frente entero de siempre.
-async function inventarioPorModeloDelFrente(obraId, alAvanzar) {
+async function inventarioPorModeloDelFrente(obraId, alAvanzar, soloLinajes = null, previo = null) {
   if (enlaceCompartido()) return null;            // el invitado lee por su propia ruta, sin sesión
   const cargar = () => cargarInventarioPorModelo({
-    base: BACKEND_URL, obraId, pedir: apiFetch, normalizeRevitCategory, alAvanzar,
+    base: BACKEND_URL, obraId, pedir: apiFetch, normalizeRevitCategory, alAvanzar, soloLinajes, previo,
     cajas: typeof caches !== 'undefined' ? caches : null,
   });
   try {
@@ -1122,6 +1123,14 @@ function App() {
     }
     return null;
   });
+
+  // Qué modelos del frente se cargan y los conjuntos del equipo (docs/visor/78). `models` sigue siendo el frente
+  // entero (la lista de modelos y la importación); el visor, el inventario, Filtros y 4D usan `modelosCargados`.
+  const conjuntosModelos = useConjuntosDeModelos({
+    backendUrl: BACKEND_URL, frente: selectedProject?.id, modelos: models, compartido: isSharedMode, pedir: apiFetch,
+  });
+  const modelosCargados = conjuntosModelos.visibles;
+  const { esperarSeleccion: esperarSeleccionDeModelos, linajesCargados: linajesDeModelosCargados } = conjuntosModelos;
 
   // 💾 Persistencia local: Guardar el proyecto cuando cambie
   useEffect(() => {
@@ -2469,10 +2478,19 @@ function App() {
     window.__inventoryPreloadKey = selectedProject.id;
     if (inventoryPreloadRequestRef.current?.scope !== selectedProject.id) {
       inventoryPreloadRequestRef.current = { scope: selectedProject.id, promise: (async () => {
-      // Primero, por modelo (docs/rendimiento/15): con su propia caché, la de la Cache API.
+      // Primero, por modelo (docs/rendimiento/15): con su propia caché, la de la Cache API. Solo los modelos
+      // cargados (docs/visor/78); si la selección del frente no se decide en 4 s, todos, y cuando se decida, si
+      // deja modelos fuera, se recarga con ella (lo ya bajado sale de la caché).
+      const TARDE = Symbol('tarde');
+      let soloLinajes = await Promise.race([
+        esperarSeleccionDeModelos(), new Promise(fin => setTimeout(() => fin(TARDE), 4000))]);
+      if (soloLinajes === TARDE) {
+        soloLinajes = null;
+        esperarSeleccionDeModelos().then(l => { if (l && current()) window.dispatchEvent(new CustomEvent('inventory-needs-refresh')); });
+      }
       const porModelo = await inventarioPorModeloDelFrente(selectedProject.id, ({ hecho, total, nombre }) => {
         if (total > 1 && current()) setPermToast(`Cargando inventario: modelo ${hecho} de ${total}${nombre ? ` (${nombre})` : ''}…`);
-      });
+      }, soloLinajes);
       if (porModelo) {
         console.log(`[Piedra Rosetta] Inventario por modelo: ${porModelo.modelos} modelos, ${porModelo.desdeCache} desde la caché local`);
         return { inventario: porModelo, verKey: null, pendientes: porModelo.pendientes };
@@ -2564,7 +2582,7 @@ function App() {
 
     return () => { active = false; };
 
-  }, [selectedProject]);
+  }, [selectedProject, esperarSeleccionDeModelos]);
 
   // El itemizado de la OBRA (criterio de la Planilla y de sus campos derivados) se carga al abrir
   // la obra, esté abierta la Planilla o no (docs/visor/27 §6).
@@ -2582,18 +2600,26 @@ function App() {
   useEffect(() => {
     if (!selectedProject) return;
     let active = true;
+    // Una sola recarga a la vez (docs/visor/78): si llega otro aviso mientras se carga, se hace UNA más al terminar,
+    // con lo último. Antes, cada aviso lanzaba una carga entera en paralelo (9 casillas = 9 cargas: pestaña colgada).
+    let enCurso = false, otraVez = false;
     const handleRefresh = () => {
+      if (enCurso) { otraVez = true; return; }
+      enCurso = true;
       inventoryPreloadRequestRef.current = null;
       const revision = ++inventoryReadRevisionRef.current;
       const current = () => active && revision === inventoryReadRevisionRef.current;
       console.log('[Piedra Rosetta] Recarga reactiva disparada — descargando inventario fresco...');
       // Por modelo primero (docs/rendimiento/15): tras extraer UN modelo, solo ese se baja; los demás salen de la caché.
-      inventarioPorModeloDelFrente(selectedProject.id)
+      // Lo que ya está en memoria se reutiliza (docs/visor/78): quitar un modelo no relee nada, añadir uno lee ese.
+      const previo = window.postgresInventoryUrn === selectedProject.id ? window.postgresInventory : null;
+      inventarioPorModeloDelFrente(selectedProject.id, undefined, linajesDeModelosCargados(), previo)
         .then(porModelo => porModelo || apiFetch(urlInventario(BACKEND_URL, selectedProject.id))
           .then(res => requireInventoryResponse(res).then(ok => inventarioDeRespuesta(ok, normalizeRevitCategory))))
         .then(({ mappedData, schemaMap, pendientes }) => {
           if (!current()) return;
 
+          if (!otraVez) window.__inventarioEnCamino = 0;   // llega el inventario esperado: Filtros calcula con él (docs/visor/78)
           tagInventory(mappedData, selectedProject?.id);
           window.__inventoryCache = null;
           console.log(`[Piedra Rosetta] Recarga reactiva completada: ${mappedData.length} activos actualizados`);
@@ -2605,12 +2631,18 @@ function App() {
           window.dispatchEvent(new CustomEvent('viewer-schema-extracted', { detail: { schema: schemaList } }));
           setPermToast(textoDePendientes(pendientes || []));   // null si no falta ninguno (Fase C)
         })
-        .catch(err => { if (current()) { console.error('[Piedra Rosetta] Error en recarga reactiva:', err); setPermToast(err.message); } });
+        .catch(err => { if (current()) { console.error('[Piedra Rosetta] Error en recarga reactiva:', err); setPermToast(err.message); } })
+        .finally(() => {
+          enCurso = false;
+          if (otraVez && active) { otraVez = false; handleRefresh(); return; }
+          // Sin inventario nuevo (error o recarga descartada): Filtros deja de esperar y calcula con lo que hay.
+          if (window.__inventarioEnCamino) { window.__inventarioEnCamino = 0; window.dispatchEvent(new CustomEvent('recalculate-filters')); }
+        });
     };
 
     window.addEventListener('inventory-needs-refresh', handleRefresh);
     return () => { active = false; window.removeEventListener('inventory-needs-refresh', handleRefresh); };
-  }, [selectedProject]);
+  }, [selectedProject, linajesDeModelosCargados]);
 
   // Background Extraction Logic for Updates/Relinks
   const [availableUpdates, setAvailableUpdates] = useState({});
@@ -3995,11 +4027,11 @@ function App() {
   const [filterProgress, setFilterProgress] = useState(null);
   const filterState = useMemo(() => ({
     scopeId: selectedProject?.id || 'global',
-    models: models.map(m => ({ urn: m.urn })),
+    models: modelosCargados.map(m => ({ urn: m.urn })),
     filterProperties, filterSelections, filterColors,
     schema: availableProperties, hiddenModelUrns,
     customColors: window._customValueColors || {},
-  }), [selectedProject?.id, models, filterProperties, filterSelections, filterColors,
+  }), [selectedProject?.id, modelosCargados, filterProperties, filterSelections, filterColors,
     availableProperties, hiddenModelUrns]);
 
   // 1. Recibir los resultados del Motor APS
@@ -4422,7 +4454,7 @@ function App() {
 
         {lob4dTabOpen && (
           <LOB4DPanel
-            models={models}
+            models={modelosCargados}
             activeViewableGuids={activeViewableGuids}
             project={selectedProject}
             onClose={() => setLob4dTabOpen(false)}
@@ -4479,7 +4511,9 @@ function App() {
             panelVisible={panelVisible}
             sidebarWidth={sidebarWidth}
             setSidebarWidth={setSidebarWidth}
-            models={models}
+            models={modelosCargados}
+            modelosDelFrente={models}
+            conjuntosModelos={conjuntosModelos}
             activeModelUrn={selectedProject?.id || 'global'}
             hiddenModelUrns={hiddenModelUrns}
             selectedElement={selectedElement}
@@ -4648,7 +4682,7 @@ function App() {
                   >
                   <Viewer
                     key={selectedProject?.id || 'viewer-default'}
-                    models={models}
+                    models={modelosCargados}
                     scopeId={selectedProject?.id}
                     filterState={filterState}
                     hiddenModelUrns={hiddenModelUrns}

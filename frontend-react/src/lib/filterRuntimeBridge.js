@@ -2,6 +2,7 @@ import { createFilterController } from './filtersCore.js';
 import { createFilterVisualDriver } from './filterVisualDriver.js';
 import { inventoryRevision } from './inventoryIdentity.js';
 import { crearFotoDeRosetta } from './fotoDeRosetta.js';
+import { tramosDelInventario } from './inventarioPorModelo.js';
 
 export function mountFiltersRuntime({ host, viewer, getIntent, models, ready }) {
     let controller, snapshotRows, sourceRows, sourceRevision, disposed=false;
@@ -32,6 +33,9 @@ export function mountFiltersRuntime({ host, viewer, getIntent, models, ready }) 
         scopeId:host.postgresInventoryUrn,
         rows:snapshotRows,
         datasetRevision:revision,
+        // Qué filas son de cada modelo (las del inventario, en el mismo orden que esta copia de la lista): el índice
+        // recuerda por modelo lo que no cambia (docs/visor/78).
+        tramos:tramosDelInventario(sourceRows),
         rosetta:fotoRosetta([host.rosettaToDbId || {}])[0],
         models:(state.models || []).map(m=>({modelUrn:m.urn,ready:ready(m.urn)}))
     };};
@@ -48,14 +52,39 @@ export function mountFiltersRuntime({ host, viewer, getIntent, models, ready }) 
         },
         apply:(result,state,isCurrent)=>driver.apply(result,state,isCurrent)
     });
-    const request=patch=>controller.request(patch || getIntent());
+    // Un inventario nuevo en camino (lo marca quien cambia los modelos cargados, docs/visor/78): se aplaza el cálculo
+    // hasta que llegue. Con plazo de 2 minutos: si la marca se quedara puesta, Filtros vuelve a calcular solo.
+    const PLAZO_INVENTARIO_EN_CAMINO=120000;
+    const inventarioEnCamino=()=>{
+        const desde=host.__inventarioEnCamino;
+        return typeof desde==='number' && desde>0 && Date.now()-desde<PLAZO_INVENTARIO_EN_CAMINO;
+    };
+    const request=patch=>inventarioEnCamino()?controller.aplazar(patch || getIntent()):controller.request(patch || getIntent());
     const recalculate=e=>{
         // V2 supplies a partial intent after readiness; read current schema/Sources.
         if(e.detail?.generacion) request({...getIntent(),...e.detail,filterColors:{}});
         else if(e.detail) request(e.detail);
+        else if(inventarioEnCamino()) controller.aplazar({});
         else controller.request({}, {force:true}); // live edit: retain authoritative intent
     };
-    const refresh=()=>{driver.syncModels();if(!host.__restaurandoVistaV2) controller.request({}, {force:true});};
+    // AVISOS DEL VISOR Y DEL INVENTARIO SIN RECALCULAR LO QUE NO CAMBIÓ (29-nov-2026, docs/visor/78; Filters reabierto
+    // con autorización del dueño). Medido en el hospital: al descargar UN modelo, `viewer-geometry-loaded` llegaba una
+    // vez por cada modelo que seguía cargado y cada aviso forzaba el cálculo entero (0,4–0,6 s con 151.000 piezas):
+    // seis cálculos por cambio. El resultado depende solo de la intención, el inventario (su revisión), la Rosetta y los
+    // modelos listos, y eso es la firma de la petición: si no cambió, el cálculo daría lo mismo. Entonces solo se
+    // vuelve a APLICAR el resultado vigente al visor (lo que el aviso necesita: geometría nueva que aislar o pintar).
+    const reaplicar=result=>{
+        Promise.resolve(driver.apply(result,controller.getState(),()=>controller.isCurrent(result.revision)))
+            .catch(error=>progress({revision:result.revision,phase:'error',message:String(error?.message || error)}));
+    };
+    const refresh=()=>{
+        driver.syncModels();
+        if(host.__restaurandoVistaV2) return;
+        if(inventarioEnCamino()) { if(controller.getResult()?.status!=='pending') controller.aplazar({}); return; }
+        const vigente=controller.getResult();
+        controller.request({});
+        if(vigente && controller.getResult()===vigente && vigente.status==='ready') reaplicar(vigente);
+    };
     const theme=e=>{
         const {propId,active,customColors}=e.detail || {};
         if(!propId) return;

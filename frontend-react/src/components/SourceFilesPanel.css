@@ -420,3 +420,55 @@
     0% { transform: rotate(0deg); }
     100% { transform: rotate(360deg); }
 }
+/* ── Qué modelos se cargan (docs/visor/78) ─────────────────────────────────── */
+.sfp-conjuntos {
+    padding: 8px 12px;
+    border-bottom: 1px solid rgba(20, 20, 19, 0.05);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+    color: #3d3d3a;
+}
+.sfp-conjuntos-fila { display: flex; align-items: center; gap: 8px; }
+.sfp-conjuntos-etiqueta { color: #72706b; font-size: 12px; }
+.sfp-conjuntos-select,
+.sfp-conjuntos-input {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid rgba(20, 20, 19, 0.15);
+    border-radius: 4px;
+    background: #ffffff;
+    color: #141413;
+    font: inherit;
+}
+.sfp-conjuntos-select:focus-visible,
+.sfp-conjuntos-input:focus-visible { outline: 2px solid #507294; outline-offset: 1px; }
+.sfp-conjuntos-pie { min-height: 24px; }
+.sfp-conjuntos-cuenta { color: #72706b; font-size: 12px; }
+.sfp-conjuntos-btn {
+    background: transparent;
+    border: none;
+    color: #507294;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 3px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.sfp-conjuntos-btn:hover:not(:disabled) { background: rgba(106, 155, 204, 0.1); }
+.sfp-conjuntos-btn:disabled { color: #b0aea5; cursor: default; }
+.sfp-conjuntos-btn--borrar { color: #b93535; }
+.sfp-conjuntos-btn--borrar:hover:not(:disabled) { background: rgba(185, 53, 53, 0.08); }
+.sfp-conjuntos-aviso { flex: 1; font-size: 12px; }
+.sfp-conjuntos-nota { color: #72706b; font-size: 12px; }
+.sfp-conjuntos-error { color: #b93535; font-size: 12px; }
+.sfp-cargado { margin: 0 6px 0 0; accent-color: #507294; cursor: pointer; flex: none; }
+.sfp-cargado:disabled { cursor: default; }
+.sfp-item--descargado .sfp-label,
+.sfp-item--descargado .sfp-version-badge { opacity: 0.5; }
+.sfp-item--descargado .sfp-action-btn.eye { visibility: hidden; }

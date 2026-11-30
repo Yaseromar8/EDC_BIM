@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import './SourceFilesPanel.css';
+import { TODOS } from '../lib/conjuntosDeModelos.js';
 
 // --- ICONS ---
 
@@ -116,8 +117,76 @@ const getActiveViewName = (modelUrn, modelViews, activeViewableGuids, defaultVie
     return first3d ? first3d.name : views[0]?.name || null;
 };
 
+// QUÉ MODELOS SE CARGAN (docs/visor/78). Lo no cargado no ocupa memoria ni se dibuja, y no entra en el inventario,
+// Filtros ni la Planilla. Los conjuntos son del frente (los ve todo el equipo); el «por defecto» lo marca el
+// administrador de la obra y es con lo que abre quien no ha elegido nada en este equipo.
+const BarraDeConjuntos = ({ c, total }) => {
+    const [modo, setModo] = useState(null);       // null | 'nombrar' | 'borrar'
+    const [nombre, setNombre] = useState('');
+    const [ocupado, setOcupado] = useState(false);
+    const cargados = c.visibles.length;
+    const actual = c.conjuntos.find(x => x.id === c.activo) || null;
+    const porDefecto = c.conjuntos.find(x => x.porDefecto) || null;
+    const hacer = async (fn) => { setOcupado(true); const ok = await fn(); setOcupado(false); if (ok) setModo(null); };
+
+    return (
+        <div className="sfp-conjuntos">
+            <div className="sfp-conjuntos-fila">
+                <label className="sfp-conjuntos-etiqueta" htmlFor="sfp-conjunto">Cargar</label>
+                <select id="sfp-conjunto" className="sfp-conjuntos-select" value={c.activo === null ? '' : String(c.activo)}
+                    onChange={(e) => { setModo(null); c.elegir(e.target.value === TODOS ? TODOS : Number(e.target.value)); }}>
+                    <option value={TODOS}>Todos los modelos ({total})</option>
+                    {c.conjuntos.map(x => (
+                        <option key={x.id} value={String(x.id)}>{x.nombre}{x.porDefecto ? ' · por defecto' : ''}</option>
+                    ))}
+                    {c.activo === null && <option value="" disabled>Personalizado</option>}
+                </select>
+            </div>
+            <div className="sfp-conjuntos-fila sfp-conjuntos-pie">
+                <span className="sfp-conjuntos-cuenta">{cargados} de {total} cargados</span>
+                <span className="sfp-spacer" />
+                {c.activo === null && modo === null && (
+                    <button className="sfp-conjuntos-btn" onClick={() => { setNombre(''); setModo('nombrar'); }}>Guardar como conjunto</button>
+                )}
+                {actual && modo === null && (
+                    <>
+                        <button className="sfp-conjuntos-btn" disabled={ocupado}
+                            title={actual.porDefecto ? 'Quien no haya elegido nada en su equipo abrirá con todos los modelos'
+                                : 'Quien no haya elegido nada en su equipo abrirá el frente con este conjunto'}
+                            onClick={() => hacer(() => c.porDefecto(actual.porDefecto ? null : actual.id))}>
+                            {actual.porDefecto ? 'Quitar por defecto' : 'Por defecto del frente'}
+                        </button>
+                        <button className="sfp-conjuntos-btn sfp-conjuntos-btn--borrar" onClick={() => setModo('borrar')}>Borrar</button>
+                    </>
+                )}
+            </div>
+            {modo === 'nombrar' && (
+                <form className="sfp-conjuntos-fila"
+                    onSubmit={(e) => { e.preventDefault(); if (nombre.trim()) hacer(() => c.guardarComo(nombre.trim())); }}>
+                    <input className="sfp-conjuntos-input" autoFocus maxLength={80} placeholder="Nombre, p. ej. Arquitectura"
+                        value={nombre} onChange={(e) => setNombre(e.target.value)} />
+                    <button type="submit" className="sfp-conjuntos-btn" disabled={ocupado || !nombre.trim()}>Guardar</button>
+                    <button type="button" className="sfp-conjuntos-btn" onClick={() => setModo(null)}>Cancelar</button>
+                </form>
+            )}
+            {modo === 'borrar' && actual && (
+                <div className="sfp-conjuntos-fila">
+                    <span className="sfp-conjuntos-aviso">¿Borrar «{actual.nombre}» para todo el equipo? Los modelos no se tocan.</span>
+                    <button className="sfp-conjuntos-btn sfp-conjuntos-btn--borrar" disabled={ocupado}
+                        onClick={() => hacer(() => c.borrar(actual.id))}>Borrar</button>
+                    <button className="sfp-conjuntos-btn" onClick={() => setModo(null)}>Cancelar</button>
+                </div>
+            )}
+            {porDefecto && !actual?.porDefecto && modo === null && (
+                <div className="sfp-conjuntos-nota">Por defecto del frente: {porDefecto.nombre}</div>
+            )}
+            {c.error && <div className="sfp-conjuntos-error" role="alert">{c.error}</div>}
+        </div>
+    );
+};
+
 const SourceFilesPanel = ({
-    models, hiddenModels = [], onImport, onRemove, onToggleVisibility,
+    models, conjuntosModelos = null, hiddenModels = [], onImport, onRemove, onToggleVisibility,
     modelViews, activeViewableGuids, onLoadView, onUpdate, onUpdateAll, updateAllBusy = false, onRelink, onReextract,
     extractionJobs = {}, availableUpdates = {}, updateCheckStatus = {},
     sheets = [], onOpenSheet
@@ -132,6 +201,8 @@ const SourceFilesPanel = ({
     // Coherencia global: cuántos tienen versión nueva y cuántos están extrayendo
     const pendingCount = models.filter(m => availableUpdates[m.id]?.has_update).length;
     const extractingCount = models.filter(m => extractionJobs[m.urn]?.isActive).length;
+    const conjuntos = conjuntosModelos && models.length > 1 ? conjuntosModelos : null;
+    const estaCargado = (m) => !conjuntos || !(conjuntos.cargados instanceof Set) || conjuntos.cargados.has(String(m.id));
 
     return (
         <div className="source-files-panel">
@@ -141,6 +212,8 @@ const SourceFilesPanel = ({
                     <PlusIcon /> <span style={{ marginLeft: 4 }}>Importar</span>
                 </button>
             </div>
+
+            {conjuntos && <BarraDeConjuntos c={conjuntos} total={models.length} />}
 
             {/* Barra de acciones globales: actualizar todos + estado de extracción */}
             {(pendingCount > 0 || extractingCount > 0) && (
@@ -177,9 +250,11 @@ const SourceFilesPanel = ({
                     const hasUpdate = updateInfo?.has_update;
                     const viewName = getActiveViewName(model.urn, modelViews, activeViewableGuids, model.defaultViewGuid);
                     const checkStatus = updateCheckStatus[model.urn];
+                    const cargado = estaCargado(model);
+                    const ultimo = cargado && conjuntos?.visibles.length === 1;
 
                     return (
-                        <div key={model.id} className={`sfp-item ${isExpanded ? 'expanded' : ''}`}>
+                        <div key={model.id} className={`sfp-item ${isExpanded ? 'expanded' : ''} ${cargado ? '' : 'sfp-item--descargado'}`}>
                             {/* UPDATE BANNER — Tandem style */}
                             {hasUpdate && (
                                 <div className="sfp-update-banner">
@@ -210,6 +285,15 @@ const SourceFilesPanel = ({
                                 <button className="sfp-list-chevron">
                                     {isExpanded ? <ChevronDown /> : <ChevronRight />}
                                 </button>
+                                {conjuntos && (
+                                    <input type="checkbox" className="sfp-cargado" checked={cargado} disabled={ultimo}
+                                        aria-label={cargado ? `Descargar ${model.label}` : `Cargar ${model.label}`}
+                                        title={ultimo ? 'Tiene que quedar al menos un modelo cargado'
+                                            : cargado ? 'Cargado. Quítalo para liberar memoria; deja de entrar en Filtros y en la Planilla'
+                                            : 'No cargado. Márcalo para cargarlo'}
+                                        onClick={(e) => e.stopPropagation()}
+                                        onChange={() => conjuntos.alternar(model.id)} />
+                                )}
                                 <span className="sfp-label" title={model.label}>
                                     <span className="sfp-label-text">{model.label}</span>
                                     {versionNum && (
@@ -246,7 +330,8 @@ const SourceFilesPanel = ({
                                     </button>
                                     <button
                                         className={`sfp-action-btn eye ${isHidden ? 'off' : ''}`}
-                                        onClick={(e) => { e.stopPropagation(); onToggleVisibility(model.urn); }}
+                                        disabled={!cargado}
+                                        onClick={(e) => { e.stopPropagation(); if (cargado) onToggleVisibility(model.urn); }}
                                         title={isHidden ? "Show model" : "Hide model"}
                                     >
                                         <EyeIcon off={isHidden} />

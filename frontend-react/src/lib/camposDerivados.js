@@ -16,8 +16,9 @@
  *
  * Sin React ni visor: pruebas/camposDerivados.prueba.mjs.
  */
-import { deducirRoles, diccionarioDeducido } from './planillaPerfil.js';
+import { deducirRoles, diccionarioDeducido, perfilarCampos, clavesVistas } from './planillaPerfil.js';
 import { estadoDeElemento, ESTADOS } from './planillaCobertura.js';
+import { declararClavesEscritasEnSitio } from './inventoryIdentity.js';
 
 export const GRUPO = 'Planilla';
 export const ID_ESTADO = 'Planilla::Estado frente al itemizado';
@@ -47,6 +48,9 @@ export const CAMPOS_DERIVADOS = Object.freeze([
     }),
 ]);
 const IDS = CAMPOS_DERIVADOS.map(c => c.id);
+const SON_DERIVADOS = new Set(IDS);
+// Estos campos se escriben en las filas ya cargadas: quien recuerde las claves de un modelo debe mirarlos siempre.
+declararClavesEscritasEnSitio(IDS);
 
 /** Entradas para el esquema de propiedades del visor (lo que lista el ⚙ de Filters). */
 export function esquemaDerivado() {
@@ -64,16 +68,31 @@ export function quitarDerivados(filas) {
  * Calcula y ESCRIBE los campos en las filas. `itemizado` = { indice, items } (lib/itemizadoDeObra).
  * Devuelve { aplicados, roles, dic, porEstado, ms } — `roles` y `dic` los reutiliza la Planilla, para
  * no deducir dos veces ni con filas distintas.
+ * `tramos` (opcional): las filas de cada modelo; el perfil de cada uno se recuerda (planillaPerfil, docs/visor/78).
+ *
+ * Con itemizado, los campos se SOBRESCRIBEN en vez de quitarlos y volver a ponerlos (29-nov-2026, docs/visor/78): las
+ * filas de un modelo se reutilizan entre cargas y borrar una propiedad de 150.000 filas las deja en modo diccionario
+ * de V8 (medido en el hospital: recorrerlas pasó de 1,3 s con 181.000 filas a 2,9 s con 151.000). El resultado es el
+ * mismo: la deducción no mira los campos derivados (se excluyen del perfil y de las claves), el estado se escribe en
+ * todas las filas y el capítulo se quita solo donde ya no corresponde.
  */
-export function aplicarDerivados(filas, itemizado) {
+export function aplicarDerivados(filas, itemizado, { tramos = null } = {}) {
     const t0 = (typeof performance !== 'undefined' ? performance : Date).now();
-    quitarDerivados(filas);
-    if (!itemizado?.indice || !Array.isArray(filas) || !filas.length) return { aplicados: 0, roles: null, dic: null, porEstado: null, ms: 0 };
+    if (!itemizado?.indice || !Array.isArray(filas) || !filas.length) {
+        quitarDerivados(filas);
+        return { aplicados: 0, roles: null, dic: null, porEstado: null, ms: 0 };
+    }
     const indice = itemizado.indice;
-    const roles = deducirRoles(filas, undefined, { itemizado: indice });
-    const claves = new Set();
-    for (const f of filas) for (const k in f) claves.add(k);
-    const dic = { ...diccionarioDeducido(roles, [...claves]), itemizado: indice };
+    const perfiles = perfilarCampos(filas, null, { tramos, excluir: SON_DERIVADOS });
+    const roles = deducirRoles(filas, perfiles, { itemizado: indice });
+    // Las claves de las filas ya las juntó el perfil (mismo orden); si no, se juntan aquí.
+    let claves = clavesVistas(perfiles);
+    if (!claves) {
+        const vistas = new Set();
+        for (const f of filas) for (const k in f) if (!SON_DERIVADOS.has(k)) vistas.add(k);
+        claves = [...vistas];
+    }
+    const dic = { ...diccionarioDeducido(roles, claves), itemizado: indice };
     const porEstado = { exacta: 0, subpartida: 0, fuera: 0, sin: 0 };
     for (const f of filas) {
         const { estado, capitulos } = estadoDeElemento(f, dic, indice);
@@ -83,6 +102,7 @@ export function aplicarDerivados(filas, itemizado) {
             const nombre = indice.porCodigo.get(capitulos[0])?.descripcion;
             f[ID_CAPITULO] = nombre ? `${capitulos[0]} ${nombre}` : capitulos[0];
         } else if (capitulos.length > 1) f[ID_CAPITULO] = VARIOS_CAPITULOS;
+        else if (ID_CAPITULO in f) delete f[ID_CAPITULO];
     }
     const ms = Math.round((typeof performance !== 'undefined' ? performance : Date).now() - t0);
     return { aplicados: filas.length, roles, dic, porEstado, ms };
