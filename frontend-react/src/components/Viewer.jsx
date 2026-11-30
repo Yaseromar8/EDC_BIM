@@ -6,6 +6,7 @@ import { viewerElementKey } from '../lib/filtersCore.js';
 import { irAElementos, irAConjunto, OCUPACION_CONJUNTO } from '../lib/irAElemento.js';
 import { centroDe, gruposPorTramos, MAX_PIEZAS_SUELTAS } from '../lib/recorridoDePartida.js';
 import { crearAislamientoTemporal, EVENTOS } from '../lib/aislamientoTemporal.js';
+import { crearSeleccionVisible } from '../lib/seleccionVisible.js';
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import './viewer.css';
 import './IconMarkup.css'; // Add this line
@@ -173,6 +174,8 @@ const Viewer = ({
 }) => {
     // --- Refs ---
     const viewerRef = useRef(null);
+    // Lo elegido en la Planilla se dibuja por encima de lo que lo tape (lib/seleccionVisible.js, docs/visor/79).
+    const seleccionVisibleRef = useRef(null);
     const filterRuntimeRef = useRef(null);
     const filterStateRef = useRef(filterState);
     filterStateRef.current = filterState;
@@ -1782,6 +1785,8 @@ const Viewer = ({
                     aislamiento().aislar(porModelo, e.detail.clave ?? null);
                 } else {
                     viewer.setAggregateSelection(models.map(m => ({ model: m, ids: porModelo.get(m) || [] })));
+                    // Las piezas elegidas, visibles aunque estén detrás de un muro o una losa.
+                    (seleccionVisibleRef.current ??= crearSeleccionVisible(viewer)).mostrarSeleccion();
                 }
                 if (!e.detail.encuadrar) return;
                 // Una partida: vuelo al conjunto, o al paso `enfocar` del recorrido «◀ ▶».
@@ -1824,6 +1829,8 @@ const Viewer = ({
                 // en la misma llamada (un solo evento). Con solo el modelo destino,
                 // lo elegido antes en otro modelo seguía seleccionado y se acumulaba.
                 viewer.setAggregateSelection(models.map(m => ({ model: m, ids: m === targetModel ? dbIds : [] })));
+                // La pieza elegida, visible aunque esté detrás de un muro o una losa (docs/visor/79).
+                (seleccionVisibleRef.current ??= crearSeleccionVisible(viewer)).mostrarSeleccion();
                 
                 // Si 'followCamera' no fue enviado explicitly como 'false', movemos la cámara.
                 if (e.detail.followCamera !== false) {
@@ -1861,6 +1868,8 @@ const Viewer = ({
         window.addEventListener('budget-tandem-highlight', handleTandemHighlight);
         
         return () => {
+            seleccionVisibleRef.current?.dispose();
+            seleccionVisibleRef.current = null;
             window.removeEventListener('viewer-select', handleViewerSelect);
             window.removeEventListener(EVENTOS.MOSTRAR_TODO, handleMostrarTodo);
             window.removeEventListener('budget-tandem-highlight', handleTandemHighlight);
