@@ -36,7 +36,7 @@ const filas = [
 ];
 
 console.log('\nTIPO DE COLUMNA');
-ok('Vol es número en m³', igual(T.tipoDeColumna(filas, 'Vol'), { tipo: 'numero', unidad: 'm³', conDato: 3 }));
+ok('Vol es número en m³', igual(T.tipoDeColumna(filas, 'Vol'), { tipo: 'numero', unidad: 'm³', conDato: 3, fechaCompacta: true }));
 ok('Fin es fecha', T.tipoDeColumna(filas, 'Fin').tipo === 'fecha');
 ok('Frente es texto', T.tipoDeColumna(filas, 'Frente').tipo === 'texto');
 ok('Elev con un «NA» de 4 sigue sin ser número (75 % < 90 %)', T.tipoDeColumna(filas, 'Elev').tipo === 'texto');
@@ -136,6 +136,53 @@ const tGrupo = performance.now() - t0;
 console.log(`  filtro ${tFiltro.toFixed(0)} ms (${fil.length} filas) · ordenar + agrupar 2 niveles + subtotales ${tGrupo.toFixed(0)} ms (${gg.length} grupos)`);
 ok('filtro < 500 ms', tFiltro < 500);
 ok('ordenar + agrupar < 1500 ms', tGrupo < 1500);
+
+console.log('\nIDS DE 8 CIFRAS QUE PARECEN FECHAS (docs/visor/80)');
+{
+    // Una columna de IDs de Revit: 21110203 tiene forma de fecha (2111-02-03), 21110193 no (día 93), 11423628 tampoco (mes 42).
+    const ids = [{ Id: '21110203' }, { Id: '21110193' }, { Id: '11423628' }, { Id: '20630422' }];
+    // Una columna de fechas DSI en AAAAMMDD: todas válidas.
+    const fin = [{ Fin: '20260924' }, { Fin: '20261024' }, { Fin: '' }, { Fin: '20251231' }];
+    ok('columna de IDs: «AAAAMMDD» NO es fecha', T.fechaCompactaEnColumna(ids, 'Id') === false);
+    ok('columna de fechas DSI: sí es fecha', T.fechaCompactaEnColumna(fin, 'Fin') === true);
+    ok('columna sin valores de 8 cifras: como siempre (sí)', T.fechaCompactaEnColumna([{ X: 'a' }, { X: 3 }], 'X') === true);
+    const tIds = T.tipoDeColumna(ids, 'Id'), tFin = T.tipoDeColumna(fin, 'Fin');
+    ok('tipo de la columna de IDs: número', tIds.tipo === 'numero' && tIds.fechaCompacta === false, JSON.stringify(tIds));
+    ok('tipo de la columna DSI: fecha', tFin.tipo === 'fecha' && tFin.fechaCompacta === true, JSON.stringify(tFin));
+    ok('celda de ID con su columna: el número tal cual', igual(T.textoDeCelda('21110203', tIds), { texto: '21110203', numero: true }));
+    ok('celda de fecha DSI con su columna: la fecha', T.textoDeCelda('20260924', tFin).texto === '24/09/2026');
+    ok('celda sin columna: como siempre (fecha)', T.textoDeCelda('20260924').texto === '24/09/2026');
+    ok('ordenar IDs: como números', T.ordenar(ids, [{ campo: 'Id', dir: 'asc' }]).map(f => f.Id).join() === '11423628,20630422,21110193,21110203');
+    ok('filtrar IDs con «=»: encuentra el que parecía fecha', T.filtrar(ids, { modo: 'y', reglas: [{ campo: 'Id', op: '=', valor: '21110203' }] }).length === 1);
+    ok('filtrar fechas DSI con «antes de»: sigue funcionando', T.filtrar(fin, { modo: 'y', reglas: [{ campo: 'Fin', op: 'antes', valor: '20260101' }] }).map(f => f.Fin).join() === '20251231');
+    // Quien conoce la columna entera (la rejilla) lo dice; manda sobre las filas que se pasan.
+    const pareceFecha = [{ Id: '21110203' }];
+    ok('filtrar con fechaCompactaDe: manda la columna entera', T.filtrar(pareceFecha, { modo: 'y', reglas: [{ campo: 'Id', op: '=', valor: '21110203' }] }, { fechaCompactaDe: () => false }).length === 1);
+    ok('leerValor sin opciones: como siempre', T.leerValor('20261024').tipo === 'fecha' && T.leerValor('20261024', { fechaCompacta: false }).tipo === 'numero');
+
+    // Vía rápida (30-nov): solo se examinan textos de 8 a 12 caracteres; el resultado no cambia.
+    ok('ID con espacios alrededor: sigue siendo ID', T.fechaCompactaEnColumna([{ Id: '20230115' }, { Id: '  12863148  ' }], 'Id') === false);
+    ok('números y textos largos no cuentan', T.fechaCompactaEnColumna([{ X: 12863148 }, { X: '12863148 m de tubería' }, { X: '20230115' }], 'X') === true);
+    // Pregunta perezosa (30-nov): la columna entera se recorre SOLO si aparece un «AAAAMMDD» con forma de fecha.
+    let preguntas = 0;
+    const pregunta = (r) => () => { preguntas++; return r; };
+    T.tipoDeColumna([{ X: 'a' }, { X: '3 m' }, { X: '12863148' }], 'X', { fechaCompacta: pregunta(false) });
+    ok('sin «AAAAMMDD» válido en la muestra: no se pregunta', preguntas === 0);
+    const tId = T.tipoDeColumna([{ Id: '20230115' }, { Id: '21698089' }], 'Id', { fechaCompacta: pregunta(false) });
+    ok('con uno: se pregunta, y la respuesta manda', preguntas >= 1 && tId.tipo === 'numero');
+    ok('celda: la pregunta del tipo decide', T.textoDeCelda('20230115', tId).fecha !== true && T.textoDeCelda('20230115', { fechaCompacta: pregunta(true) }).fecha === true);
+    preguntas = 0;
+    T.textoDeCelda('Muro 20 cm', { fechaCompacta: pregunta(true) }); T.textoDeCelda('4574844', { fechaCompacta: pregunta(true) });
+    ok('celdas sin «AAAAMMDD»: no se pregunta', preguntas === 0);
+    ok('filtrar «=» con la columna entera, perezoso', T.filtrar([{ Id: '20230115' }, { Id: '12863148' }], { modo: 'y', reglas: [{ campo: 'Id', op: '=', valor: '20230115' }] }).length === 1);
+    // Tiempo: 151.000 filas sin ningún «AAAAMMDD» (lo normal en una columna), recorrida entera.
+    const grandes = Array.from({ length: 151000 }, (_, i) => ({ Nombre: `APS_INODORO (C-${i})`, Area: `${(i % 97) / 7} m²` }));
+    const t0 = performance.now();
+    T.fechaCompactaEnColumna(grandes, 'Nombre'); T.fechaCompactaEnColumna(grandes, 'Area');
+    const ms = performance.now() - t0;
+    console.log(`  2 columnas × 151.000 filas: ${ms.toFixed(0)} ms`);
+    ok('2 columnas × 151.000 filas en < 60 ms', ms < 60, `${ms.toFixed(0)} ms`);
+}
 
 console.log(`\n${total - fallos}/${total} ${fallos ? 'CON FALLOS' : 'en verde'}\n`);
 process.exit(fallos ? 1 : 0);

@@ -34,14 +34,15 @@ export function cabeceraDeColumna(columna, tipo) {
     return tipo && tipo.tipo === 'numero' && tipo.unidad ? `${etiqueta} (${tipo.unidad})` : etiqueta;
 }
 
-/** Valor de una celda para Excel: número, fecha (Date local) o texto. */
+/** Valor de una celda para Excel: número, fecha (Date local) o texto. Un ID de 8 cifras en una columna de números
+ *  no se escribe como fecha (docs/visor/80): lo decide `tipo.fechaCompacta`. */
 export function celdaParaExcel(raw, tipo) {
-    const v = T.leerValor(raw);
+    const v = T.leerValor(raw, { fechaCompacta: tipo?.fechaCompacta ?? true });   // sí/no o la pregunta perezosa
     if (v.tipo === 'vacio') return '';
     if (v.tipo === 'numero') {
         const codigo = /^-?0\d/.test(v.texto) && !/[.,]/.test(v.texto);
         if (!codigo && tipo && tipo.tipo === 'numero' && v.unidad === (tipo.unidad || '')) return v.num;
-        return T.textoDeCelda(raw).texto;
+        return T.textoDeCelda(raw, tipo).texto;
     }
     if (v.tipo === 'fecha') {
         // A medianoche LOCAL: un Date en UTC se escribiría el día anterior en Perú.

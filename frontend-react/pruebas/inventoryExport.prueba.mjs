@@ -101,5 +101,13 @@ const tLibro = performance.now() - t0;
 console.log(`  hojas preparadas en ${tLibro.toFixed(0)} ms (${grande[0].filas.length} filas)`);
 ok('preparar 20.000 × 40 < 3 s', tLibro < 3000);
 
+// Un ID de 8 cifras en una columna de números no se escribe como fecha (docs/visor/80).
+{
+    const celda = X.celdaParaExcel('21110203', { tipo: 'numero', unidad: '', fechaCompacta: false });
+    ok('Excel: ID que parece fecha, en columna de IDs → número', celda === 21110203);
+    const fecha = X.celdaParaExcel('20261024', { tipo: 'fecha', fechaCompacta: true });
+    ok('Excel: fecha DSI en su columna → fecha', fecha instanceof Date && fecha.getFullYear() === 2026 && fecha.getMonth() === 9 && fecha.getDate() === 24);
+}
+
 console.log(`\n${total - fallos}/${total} ${fallos ? 'CON FALLOS' : 'en verde'}\n`);
 process.exit(fallos ? 1 : 0);

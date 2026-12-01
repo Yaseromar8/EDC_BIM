@@ -7,6 +7,7 @@ import requests
 import psycopg2
 from datetime import datetime
 from ejes_mep import es_eje_mep
+from elemento_de_pieza import elemento_de_pieza
 from flask import Blueprint, request, jsonify
 
 inventory_bp = Blueprint('inventory', __name__)
@@ -886,6 +887,7 @@ def extract_metadata_task(urn, target_urn, job_id, purge_source_urns=None, scope
         carrete = _Carrete()
         props_by_id = _PropiedadesEnDisco()
         names_by_id = {}
+        externos_de_padres = {}   # objectid -> externalId de los nodos padre: el elemento de cada pieza (docs/visor/81)
         collection_ids = set()
 
         def _recibir(nodos):
@@ -895,6 +897,7 @@ def extract_metadata_task(urn, target_urn, job_id, purge_source_urns=None, scope
                 if oid in tree_parent_ids:
                     props_by_id[oid] = node.get('properties', {})
                     names_by_id[oid] = node.get('name', 'Unnamed')
+                    externos_de_padres[oid] = node.get('externalId')
                 carrete.guardar(node)
 
         PAGE_SIZE = 500
@@ -1249,6 +1252,13 @@ def extract_metadata_task(urn, target_urn, job_id, purge_source_urns=None, scope
                 ejes_descartados += 1
                 continue
             
+            # A QUÉ ELEMENTO PERTENECE ESTA PIEZA (30-nov-2026, docs/visor/81, elemento_de_pieza.py). En un NWC cada
+            # elemento de Revit llega partido en piezas por material: aquí queda dicho de cuál es cada una, para contar
+            # por elemento y no por pieza. Sin un elemento en su rama (RVT directo, DWG, IFC), la pieza misma.
+            merged_props['__node__']['__elemento__'] = elemento_de_pieza(
+                node.get('properties', {}), external_id, list(reversed(ancestral_path)),
+                lambda nodo: props_by_id.get(nodo, {}), externos_de_padres.get)
+
             filas.add({
                 "name": name,
                 "external_id": external_id,

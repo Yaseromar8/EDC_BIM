@@ -438,7 +438,8 @@ def test_la_instancia_hereda_de_su_tipo_aunque_el_tipo_llegue_despues(monkeypatc
     assert tres['Datos de identidad'] == {'Nombre de tipo': 'DN50', 'Marca': 'M3'}   # hereda el tipo; manda la instancia
     assert tres['Cotas'] == {'Diámetro': '50 mm', 'Longitud': '3.00 m'}              # la lista vacía no pisa lo heredado
     assert tres['__category__'] == {'__category__': 'Pipes'}
-    assert tres['__node__'] == {'__node_type__': 'instance'}
+    # Sin «Id › IntegerValue» en su rama (un RVT): la pieza es su propio elemento (docs/visor/81).
+    assert tres['__node__'] == {'__node_type__': 'instance', '__elemento__': 'ext-3'}
     assert filas[0]['project_id'] == '7' and filas[0]['name'] == 'Tubo [301]'
     assert '3 activos' in trabajos[-1]['message']
 
@@ -606,3 +607,47 @@ def test_si_autodesk_rechaza_tambien_por_identificadores_falla_con_su_motivo(mon
     assert filas == [] and trabajos[-1]['status'] == 'error'
     assert 'Autodesk respondió 400' in trabajos[-1]['message'] and 'consulta no valida' in trabajos[-1]['message']
     assert 'properties?forceget=true' not in pedidos
+
+
+def _modelo_nwc_con_vinculos():
+    """Como los NWC del hospital (docs/visor/81): File → RVT vinculado → Layer → Composite (EL ELEMENTO, con Id)
+    → Insert Group → Composite → Geometry ×2 (una pieza por material). Y otro RVT vinculado con un elemento que tiene
+    el MISMO ElementId (cada RVT numera por su cuenta)."""
+    item = lambda icono, **mas: {'Item': {'Icon': icono, **mas}}  # noqa: E731
+    arbol = [{'objectid': 1, 'name': 'H.nwc', 'objects': [
+        {'objectid': 2, 'name': 'AR.rvt', 'objects': [
+            {'objectid': 3, 'name': 'Primer Nivel', 'objects': [
+                {'objectid': 4, 'name': 'Cartel SI-07', 'objects': [
+                    {'objectid': 5, 'name': 'Cartel SI-07', 'objects': [
+                        {'objectid': 6, 'name': 'Cartel SI-07', 'objects': [
+                            {'objectid': 7, 'name': 'PANTONE NEGRO'}, {'objectid': 8, 'name': 'BLANCO'}]}]}]}]}]},
+        {'objectid': 12, 'name': 'PL.rvt', 'objects': [
+            {'objectid': 13, 'name': 'Primer Nivel', 'objects': [
+                {'objectid': 14, 'name': 'Codo', 'objects': [{'objectid': 15, 'name': 'PVC'}]}]}]}]}]
+    objetos = [
+        {'objectid': 1, 'name': 'H.nwc', 'externalId': '', 'properties': item('File')},
+        {'objectid': 2, 'name': 'AR.rvt', 'externalId': '0', 'properties': item('Collection')},
+        {'objectid': 3, 'name': 'Primer Nivel', 'externalId': '0/0', 'properties': item('Layer')},
+        {'objectid': 4, 'name': 'Cartel SI-07', 'externalId': '0/0/0',
+         'properties': {**item('Composite Object'), 'Id': {'IntegerValue': 2182502}, 'Tipo Personalizar': {'Código de Partida': 'C.30.01'}}},
+        {'objectid': 5, 'name': 'Cartel SI-07', 'externalId': '0/0/0/0', 'properties': item('Insert Group')},
+        {'objectid': 6, 'name': 'Cartel SI-07', 'externalId': '0/0/0/0/0', 'properties': item('Composite Object')},
+        {'objectid': 7, 'name': 'PANTONE NEGRO', 'externalId': '0/0/0/0/0/0', 'properties': item('Geometry', Material='NEGRO')},
+        {'objectid': 8, 'name': 'BLANCO', 'externalId': '0/0/0/0/0/1', 'properties': item('Geometry', Material='BLANCO')},
+        {'objectid': 12, 'name': 'PL.rvt', 'externalId': '1', 'properties': item('Collection')},
+        {'objectid': 13, 'name': 'Primer Nivel', 'externalId': '1/0', 'properties': item('Layer')},
+        {'objectid': 14, 'name': 'Codo', 'externalId': '1/0/0', 'properties': {**item('Composite Object'), 'Id': {'IntegerValue': 2182502}}},
+        {'objectid': 15, 'name': 'PVC', 'externalId': '1/0/0/0', 'properties': item('Geometry')},
+    ]
+    return objetos, arbol
+
+
+def test_nwc_cada_pieza_dice_su_elemento_y_el_mismo_id_en_otro_vinculo_es_otro(monkeypatch):
+    objetos, arbol = _modelo_nwc_con_vinculos()
+    filas, trabajos, _ = _extraer(monkeypatch, objetos, arbol)
+    assert trabajos[-1]['status'] == 'success', trabajos[-1]
+    elemento = {f['external_id']: f['properties']['__node__']['__elemento__'] for f in filas}
+    # Las dos piezas del cartel son UN elemento; el codo, con el mismo ElementId en otro RVT, es otro.
+    assert elemento == {'0/0/0/0/0/0': '0/0/0', '0/0/0/0/0/1': '0/0/0', '1/0/0/0': '1/0/0'}
+    # Las piezas siguen guardándose (el dato crudo) y heredan lo del elemento, como hasta ahora.
+    assert all(f['properties']['Tipo Personalizar'] == {'Código de Partida': 'C.30.01'} for f in filas if f['external_id'].startswith('0/'))

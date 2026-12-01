@@ -1,8 +1,9 @@
 import { INVENTORY_IDENTITY_FORMAT, INVENTORY_INTERNAL_KEYS, withInventoryIdentity, inventoryRowKey, inventoryRowForViewer, inventoryEditPayload, inventoryBulkPayload, resolveInventoryTargets, updateInventoryRows, requireInventoryResponse, markInventoryRevision } from '../lib/inventoryIdentity';
+import { porElemento, hayElementosConPiezas, filasQueTocan, clavesDePiezas, sinFilaEnLaSeleccion, piezasDe, PIEZAS } from '../lib/elementosDelInventario';
 import { filasParaTabla } from '../lib/filasParaTabla.js';
 import React, { useState, useEffect, useRef, useCallback, memo, useMemo, useSyncExternalStore } from 'react';
 import { urlInventario, enlaceCompartido } from '../utils/enlaceCompartido';
-import { filterInventoryRows, refineInventorySelection } from '../lib/filtersCore.js';
+import { filterInventoryRows, refineInventorySelection, viewerElementKey } from '../lib/filtersCore.js';
 import { openInventoryFilterPopout } from '../lib/inventoryFilterPopout.js';
 import { apiFetch } from '../utils/apiFetch';
 import ColumnConfiguratorModal from './ColumnConfiguratorModal';
@@ -279,7 +280,7 @@ const BarraDeBusqueda = ({ resultado, campo, onCampo, seleccion, seleccionCongel
 };
 
 // Componente Row estable
-const InventoryRow = memo(({ row, columns, index, onRowClick, isHighlighted, top, onCellEdit, isChecked, onToggleCheck }) => {
+const InventoryRow = memo(({ row, columns, index, onRowClick, isHighlighted, top, onCellEdit, isChecked, onToggleCheck, tipos }) => {
     const [editingCol, setEditingCol] = useState(null);
     const [editValue, setEditValue] = useState('');
     const inputRef = useRef(null);
@@ -317,7 +318,8 @@ const InventoryRow = memo(({ row, columns, index, onRowClick, isHighlighted, top
                 let isEditing = editingCol === col.key;
                 let displayText = (cellVal !== undefined && cellVal !== null && cellVal !== '(Unassigned)') ? String(cellVal) : '';
                 // Solo el aspecto (m², m³, fechas, números a la derecha); el valor no cambia.
-                const celda = col.key === 'dbId' || col.key === 'Name' ? { texto: displayText, numero: false } : Tabla.textoDeCelda(displayText);
+                // Con el tipo de su columna: un ID de 8 cifras no se enseña como fecha (docs/visor/80).
+                const celda = col.key === 'dbId' || col.key === 'Name' ? { texto: displayText, numero: false } : Tabla.textoDeCelda(displayText, tipos?.[col.key]);
                 return (
                     <div
                         key={col.key}
@@ -403,6 +405,9 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
     // de las vistas guardadas (inventoryConfig, CLOSED) y solo se enseña si viene
     // marcado, para poder desmarcarlo. Este, como el resto de la Fase T, es de sesión.
     const [soloConMetrado, setSoloConMetrado] = useState(false);
+    // Una fila por elemento de Revit (docs/visor/81): en un NWC las piezas de un elemento se juntan en una fila,
+    // para que los conteos y el metrado no lo cuenten 2 o 3 veces. «Por pieza» enseña el dato crudo.
+    const [porElementoActivo, setPorElementoActivo] = useState(true);
     // Vista: 'elementos' (una fila por elemento) o 'partidas' (una fila por
     // partida DSI, con su cantidad nativa; lib/planillaPartidas, docs/visor/23).
     const [vista, setVista] = useState('elementos');
@@ -815,8 +820,9 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
         const isolationTarget = activeSelectionFilter || isolatedExtIds;
         const globalRows = filterInventoryRows(rawData, filterResult, activeModelUrn);
         const localRows = refineInventorySelection(globalRows, isolationTarget, rawData);
-        setFlattenedData(applyAssetsFilter(localRows));
-    }, [rawData, filterResult, activeModelUrn, isolatedExtIds, activeSelectionFilter, showAssetsOnly]);
+        const filas = applyAssetsFilter(localRows);
+        setFlattenedData(porElementoActivo ? porElemento(filas).filas : filas);
+    }, [rawData, filterResult, activeModelUrn, isolatedExtIds, activeSelectionFilter, showAssetsOnly, porElementoActivo]);
 
     // React to column selection changes
     useEffect(() => {
@@ -850,11 +856,13 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
         for (const k of claves) {
             const fila = filaPorClaveRef.current.get(k);
             if (!fila) continue;
-            const urn = fila.source_urn || fila.model_urn;
-            const id = dbIdEnVisor(fila.dbId, urn);
-            if (id == null) continue;
-            if (!porUrn.has(urn)) porUrn.set(urn, []);
-            porUrn.get(urn).push(id);
+            for (const pieza of piezasDe(fila)) {   // la fila de un elemento son sus piezas en el 3D (docs/visor/81)
+                const urn = pieza.source_urn || pieza.model_urn;
+                const id = dbIdEnVisor(pieza.dbId, urn);
+                if (id == null) continue;
+                if (!porUrn.has(urn)) porUrn.set(urn, []);
+                porUrn.get(urn).push(id);
+            }
         }
         return [...porUrn].map(([urn, dbIds]) => ({ urn, dbIds }));
     }, []);
@@ -900,6 +908,13 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
         // En nuestro estado visual (React), la fila brilla usando el external_id
         setHighlightedDbId(rowKey);
 
+        // La fila de un elemento de varias piezas (docs/visor/81): el visor conoce sus piezas, no el elemento.
+        const filaElemento = filaPorClaveRef.current.get(rowKey);
+        if (filaElemento && filaElemento[PIEZAS]) {
+            window.dispatchEvent(new CustomEvent('viewer-select', { detail: { items: itemsDelVisor([rowKey]) } }));
+            return;
+        }
+
         if (!rowUrn) {
             console.warn(`[Inventory] El elemento ${rowExtId} no tiene model_urn en la base de datos.`);
             return;
@@ -927,10 +942,34 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
         } else {
             console.warn(`[Inventory] No se encontró malla 3D cargada para el Elemento: ${rowExtId} en la capa modelo ${rowUrn}`);
         }
-    }, [seleccionarEn3D]);
+    }, [seleccionarEn3D, itemsDelVisor]);
 
     const handleCellEdit = useCallback(async (row, colKey, newValue) => {
         setInventoryError(null);
+        if (row && row[PIEZAS]) {
+            // Un elemento de varias piezas: el valor se escribe en todas sus piezas, que son las filas que existen en el
+            // inventario (docs/visor/81). La fila del elemento se rehace sola desde ellas.
+            try {
+                const targets = row[PIEZAS];
+                const res = await apiFetch(`${BACKEND_URL}/api/inventory/bulk`, {
+                    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(inventoryBulkPayload(targets, colKey, newValue)),
+                });
+                await requireInventoryResponse(res);
+                const apply = rows => updateInventoryRows(rows, targets, colKey, newValue);
+                setRawData(apply);
+                window.__inventoryCache = null;
+                if (Array.isArray(window.postgresInventory)) {
+                    window.postgresInventory = apply(window.postgresInventory);
+                    markInventoryRevision();
+                    window.dispatchEvent(new CustomEvent('recalculate-filters'));
+                }
+            } catch (error) {
+                console.error('[LIVE EDIT] Error:', error);
+                setInventoryError(error.message);
+            }
+            return;
+        }
         try {
             const payload = inventoryEditPayload(row, colKey, newValue);
             const key = inventoryRowKey(row);
@@ -998,9 +1037,13 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
         [indiceBusqueda, busqueda, campoBusqueda, permitidas]);
     const filasBuscadas = useMemo(() => (resultadoBusqueda ? flattenedData.filter((_, i) => resultadoBusqueda.filas.has(i)) : flattenedData),
         [resultadoBusqueda, flattenedData]);
+    // ¿«AAAAMMDD» es fecha en esta columna? Se decide sobre el inventario ENTERO (rawData): una columna de IDs lo es con
+    // o sin filtro, y se calcula una vez por carga. Y solo se pregunta cuando aparece un «AAAAMMDD» (docs/visor/80):
+    // recorrer cada columna visible entera costaba minutos con 151.000 filas.
+    const fechaCompactaDe = useCallback(campo => Tabla.fechaCompactaEnColumna(rawData, campo), [rawData]);
     const filasFiltradas = useMemo(
-        () => Tabla.filtrar(filasBuscadas, filtroTabla),
-        [filasBuscadas, filtroTabla]);
+        () => Tabla.filtrar(filasBuscadas, filtroTabla, { fechaCompactaDe }),
+        [filasBuscadas, filtroTabla, fechaCompactaDe]);
     const filaPorClave = useMemo(() => new Map(flattenedData.map(f => [inventoryRowKey(f), f])), [flattenedData]);
     // El criterio de la vista Partidas sale SOLO del itemizado que sube el usuario: sin itemizado no
     // hay criterio (ni uno escrito en el código). Con él, se buscan en el modelo los parámetros donde
@@ -1038,6 +1081,7 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
         setAmbitoPartidas(claves);
     }, [localSelIds]); // eslint-disable-line react-hooks/exhaustive-deps
     filaPorClaveRef.current = filaPorClave;
+    const hayPiezas = useMemo(() => hayElementosConPiezas(rawData), [rawData]);
 
     // Qué es cada campo y cuánto dato tiene (filtro, agrupar, columnas). Sobre
     // todas las filas cargadas, no sobre las filtradas: no cambia al filtrar.
@@ -1085,9 +1129,9 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
         const paso = Math.max(1, Math.ceil(flattenedData.length / 1500));
         const muestra = paso === 1 ? flattenedData : flattenedData.filter((_, i) => i % paso === 0);
         const t = {};
-        for (const col of columnasVista) if (col.key !== 'dbId') t[col.key] = Tabla.tipoDeColumna(muestra, col.key);
+        for (const col of columnasVista) if (col.key !== 'dbId') t[col.key] = Tabla.tipoDeColumna(muestra, col.key, { fechaCompacta: () => fechaCompactaDe(col.key) });
         return t;
-    }, [flattenedData, columnasVista]);
+    }, [flattenedData, columnasVista, fechaCompactaDe]);
 
     // El cálculo de cada columna: el elegido, o «Σ» si estaba en los totales
     // de la vista guardada, o el de por defecto según el dato.
@@ -1107,11 +1151,11 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
     // «Solo con metrado»: fuera lo que no tiene cantidad en ninguna columna Σ.
     const camposSuma = useMemo(() => Object.keys(calculos).filter(k => calculos[k] === 'suma'), [calculos]);
     const filasTabla = useMemo(
-        () => Tabla.ordenar(soloConMetrado ? Tabla.conMetrado(filasFiltradas, camposSuma) : filasFiltradas, orden),
-        [filasFiltradas, soloConMetrado, camposSuma, orden]);
+        () => Tabla.ordenar(soloConMetrado ? Tabla.conMetrado(filasFiltradas, camposSuma) : filasFiltradas, orden, { fechaCompactaDe }),
+        [filasFiltradas, soloConMetrado, camposSuma, orden, fechaCompactaDe]);
 
     // Elementos de la vista Partidas: lo seleccionado por el usuario (tabla o 3D) o, si no hay, la tabla.
-    const filasDePartidas = useMemo(() => (ambitoPartidas ? refineInventorySelection(flattenedData, ambitoPartidas, rawData) : filasTabla),
+    const filasDePartidas = useMemo(() => (ambitoPartidas ? filasQueTocan(flattenedData, ambitoPartidas, rawData, refineInventorySelection, inventoryRowKey) : filasTabla),
         [ambitoPartidas, flattenedData, rawData, filasTabla]);
     // Clic en una partida: selecciona sus elementos y VUELA a ellos, a distancia prudente.
     // Clic en una partida: aísla sus elementos y vuela a ellos. `clave` = la partida (con la misma,
@@ -1191,9 +1235,12 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
     // filas: el siguiente clic caería en otra.
     const seleccionDelModelo = useMemo(() => {
         if (!followSelection || checkedIds.size || !localSelIds || !localSelIds.size) return [];
-        return refineInventorySelection(filasTabla, localSelIds, rawData);
+        return filasQueTocan(filasTabla, localSelIds, rawData, refineInventorySelection, inventoryRowKey);
     }, [followSelection, checkedIds, localSelIds, filasTabla, rawData]);
     const clavesSeleccionModelo = useMemo(() => new Set(seleccionDelModelo.map(inventoryRowKey)), [seleccionDelModelo]);
+    // Lo elegido en el 3D que no tiene fila. El nodo de un elemento (que el 3D manda junto con sus piezas) SÍ la tiene.
+    const sinFilaElegidas = useMemo(() => sinFilaEnLaSeleccion(followSelection && !checkedIds.size ? localSelIds : null, seleccionDelModelo,
+        f => [inventoryRowKey(f), viewerElementKey(f.source_urn || f.model_urn, f.dbId), String(f.dbId)]), [followSelection, checkedIds, localSelIds, seleccionDelModelo]);
 
     const displayList = useMemo(() => {
         const cabeza = [];
@@ -1202,8 +1249,9 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
             const grupo = {
                 clave: '__seleccion_del_modelo__', campo: 'Selección', nivel: 0,
                 // Lo elegido que no tiene fila (no está en el inventario extraído) se dice, no se calla.
-                valor: localSelIds.size > seleccionDelModelo.length
-                    ? `Seleccionado en el modelo — ${localSelIds.size - seleccionDelModelo.length} sin fila en la planilla`
+                // Se cuentan PIEZAS (una fila de elemento son varias, docs/visor/81).
+                valor: sinFilaElegidas
+                    ? `Seleccionado en el modelo — ${sinFilaElegidas} sin fila en la planilla`
                     : 'Seleccionado en el modelo', n: seleccionDelModelo.length, seleccion: true,
                 totales: Object.fromEntries(Object.entries(calculos).map(([c, k]) => [c, Tabla.calcular(seleccionDelModelo, c, k)])),
             };
@@ -1217,7 +1265,7 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
         return [...cabeza, ...Tabla.aplanar(grupos, collapsedGroups, totalesPorGrupo).map(it => (
             it.tipo === 'fila' ? { type: 'data', row: it.fila, nivel: it.nivel }
                 : { type: it.tipo === 'grupo' ? 'group' : 'groupTotals', grupo: it.grupo }))];
-    }, [filasTabla, niveles, collapsedGroups, totalesPorGrupo, calculos, seleccionDelModelo, clavesSeleccionModelo, localSelIds]);
+    }, [filasTabla, niveles, collapsedGroups, totalesPorGrupo, calculos, seleccionDelModelo, clavesSeleccionModelo, sinFilaElegidas]);
     displayListRef.current = displayList;
     const ordenVisible = useMemo(() => displayList.filter(i => i.type === 'data').map(i => inventoryRowKey(i.row)), [displayList]);
     ordenVisibleRef.current = ordenVisible;
@@ -1425,6 +1473,13 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
                         <input type="checkbox" checked={soloConMetrado} disabled={!camposSuma.length} onChange={(e) => setSoloConMetrado(e.target.checked)} style={{ accentColor: '#6a9bcc' }} />
                         Solo con metrado
                     </label>
+                    {hayPiezas && (
+                        <label title="En un NWC cada elemento de Revit llega partido en piezas, una por material. Marcado: una fila por elemento (lo del elemento una vez; lo de cada pieza, listado), y así cuentan los totales, el metrado y el Excel. Desmarcado: una fila por pieza, el dato tal como se extrajo."
+                            style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                            <input type="checkbox" checked={porElementoActivo} onChange={(e) => setPorElementoActivo(e.target.checked)} style={{ accentColor: '#6a9bcc' }} />
+                            Por elemento
+                        </label>
+                    )}
                     <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
                         <input type="checkbox" checked={followSelection} onChange={(e) => setFollowSelection(e.target.checked)} style={{ accentColor: '#6a9bcc' }} />
                         Seguir el 3D
@@ -1641,7 +1696,9 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
                             setBulkAssigning(true);
                             setInventoryError(null);
                             try {
-                                const targets = resolveInventoryTargets(rawData, bulkTargetIds, { legacyExternalIds: checkedIds.size === 0 });
+                                // Marcado en la tabla: un elemento son sus piezas (docs/visor/81).
+                                const objetivos = checkedIds.size ? clavesDePiezas(bulkTargetIds, filaPorClaveRef.current, inventoryRowKey) : bulkTargetIds;
+                                const targets = resolveInventoryTargets(rawData, objetivos, { legacyExternalIds: checkedIds.size === 0 });
                                 const payload = inventoryBulkPayload(targets, fieldName, fieldValue);
                                 const response = await apiFetch(`${BACKEND_URL}/api/inventory/bulk`, {
                                     method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
@@ -1851,6 +1908,7 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
                                     key={inventoryRowKey(item.row)}
                                     row={item.row}
                                     columns={columnasVista}
+                                    tipos={tiposColumna}
                                     index={index}
                                     onRowClick={handleRowClick}
                                     isHighlighted={highlightedDbId === inventoryRowKey(item.row) || clavesSeleccionModelo.has(inventoryRowKey(item.row))}
