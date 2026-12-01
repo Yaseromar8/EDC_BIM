@@ -1,5 +1,6 @@
 import { apiFetch } from '../utils/apiFetch';
 import { installPivotUnderPointer } from '../utils/pivotUnderPointer';
+import { installPerspectivaComoACC } from '../utils/perspectivaComoACC';
 import { installForwardWheelZoom, forwardWheelDirectionForScope } from '../utils/forwardWheelZoom';
 import { mountFiltersRuntime } from '../lib/filterRuntimeBridge.js';
 import { viewerElementKey } from '../lib/filtersCore.js';
@@ -836,11 +837,14 @@ const Viewer = ({
                     progressive: (on) => { try { viewer.setProgressiveRendering(!!on); viewer.prefs?.set?.('progressiveRendering', !!on); viewer.impl.invalidate(true, true, true); } catch (e) { console.warn(e); } },
                 };
 
-                // ── ÓRBITA ALREDEDOR DE LO QUE APUNTAS (estilo Tandem/Fusion) ─
-                // Mouse en escritorio y DEDO en tablet: el punto del modelo bajo
-                // el puntero pasa a ser el pivote de órbita. Ver utils/pivotUnderPointer.js.
+                // ── ÓRBITA ALREDEDOR DE LO QUE APUNTAS ─────────────────────────
+                // Con ratón, como ACC: la RUEDA pone el centro de giro en el punto bajo el cursor y presionar para
+                // girar no lo mueve (docs/visor/82). Con el DEDO, el punto tocado. Ver utils/pivotUnderPointer.js.
                 try {
-                    viewer.__pivotUnderCursor = installPivotUnderPointer(viewer);
+                    viewer.__pivotUnderCursor = installPivotUnderPointer(viewer, { ruedaPoneElCentro: true });
+                    // Y en perspectiva al abrir (los NWC traen cámara ortográfica): sin eso no hay distancia a la que
+                    // acercarse y la rueda solo amplía la imagen (docs/visor/82).
+                    viewer.__perspectivaComoACC = installPerspectivaComoACC(viewer);
                 } catch (e) {
                     console.warn('[Viewer] Pivote bajo el puntero no disponible:', e);
                 }
@@ -1173,6 +1177,7 @@ const Viewer = ({
                 // Stop ghost enforcement rAF
                 if (window.__ghostCleanup) { window.__ghostCleanup(); }
                 try { v.__pivotUnderCursor?.(); } catch (e) { /* noop */ }
+                try { v.__perspectivaComoACC?.(); } catch (e) { /* noop */ }
                 try { v.__containerResizeObserver?.disconnect(); } catch (e) { /* noop */ }
 
                 try {

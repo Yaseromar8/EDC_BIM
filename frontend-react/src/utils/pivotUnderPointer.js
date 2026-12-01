@@ -14,6 +14,12 @@
 //   · un dedo  → pivote en el punto tocado (girar alrededor de ese punto).
 //   · dos dedos → pivote en el punto medio de la pinza (acercar hacia ahí).
 // Si tocas el vacío se conserva el último pivote: sin saltos.
+//
+// COMO ACC, CON RATÓN (1-dic-2026, docs/visor/82, opción A del propietario): con `ruedaPoneElCentro` la RUEDA pone el
+// centro de giro en el punto bajo el cursor (preferencia `wheelSetsPivot` de LMV, la que ACC tiene encendida) y
+// presionar para girar ya NO lo mueve. Medido: con el centro puesto al presionar, «agarrar» sobre la columna o el
+// piso para girar alrededor de la tubería a la que te acercaste giraba alrededor de la columna, en un círculo grande,
+// y la columna se cruzaba delante. En táctil no cambia nada (no hay rueda).
 
 const PICK_TOOLS = /measure|section|markup|pushpin|dimension|pin/i;
 
@@ -21,10 +27,13 @@ const PICK_TOOLS = /measure|section|markup|pushpin|dimension|pin/i;
  * @param {object} viewer   instancia GuiViewer3D ya inicializada
  * @param {object} [opts]
  * @param {boolean} [opts.respectTools=true]  no robar el toque a Medir/Sección/etc.
+ * @param {boolean} [opts.ruedaPoneElCentro=false]  con ratón, como ACC: la rueda pone el centro de giro y presionar
+ *   no lo mueve (docs/visor/82).
  * @returns {() => void} función de limpieza
  */
 export function installPivotUnderPointer(viewer, opts = {}) {
   const respectTools = opts.respectTools !== false;
+  const ruedaPoneElCentro = opts.ruedaPoneElCentro === true;
   const canvasEl = viewer?.canvas || viewer?.impl?.canvas;
   if (!canvasEl) return () => {};
 
@@ -69,7 +78,11 @@ export function installPivotUnderPointer(viewer, opts = {}) {
     }
   };
 
-  canvasEl.addEventListener('mousedown', onMouseDown, true);
+  // Con ratón y `ruedaPoneElCentro`, el centro lo pone la rueda (LMV), no el clic.
+  const conRueda = ruedaPoneElCentro && !coarsePointer;
+  if (!conRueda) canvasEl.addEventListener('mousedown', onMouseDown, true);
+  let quitarRueda = null;
+  if (conRueda) quitarRueda = ruedaPoneElCentroDe(viewer);
   // passive: no se llama preventDefault — el gesto de órbita sigue intacto.
   canvasEl.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
 
@@ -91,5 +104,26 @@ export function installPivotUnderPointer(viewer, opts = {}) {
     canvasEl.removeEventListener('mousedown', onMouseDown, true);
     canvasEl.removeEventListener('touchstart', onTouchStart, { capture: true });
     restoreZoom?.();
+    quitarRueda?.();
+  };
+}
+
+/**
+ * Enciende `wheelSetsPivot` y lo mantiene encendido: el perfil que LMV aplica al cargar cada modelo reescribe las
+ * preferencias (como pasaba con el sentido de la rueda, utils/forwardWheelZoom.js). Devuelve la limpieza, que deja
+ * la preferencia como estaba.
+ */
+export function ruedaPoneElCentroDe(viewer) {
+  const prefs = viewer?.prefs;
+  if (!prefs?.get || !prefs?.set) return () => {};
+  const previo = prefs.get('wheelSetsPivot');
+  const aplicar = () => { try { if (prefs.get('wheelSetsPivot') !== true) prefs.set('wheelSetsPivot', true); } catch { /* sin preferencias */ } };
+  aplicar();
+  const AV = globalThis.Autodesk?.Viewing;
+  const eventos = [...new Set([AV?.PROFILE_CHANGE_EVENT, AV?.GEOMETRY_LOADED_EVENT, AV?.MODEL_ADDED_EVENT].filter(Boolean))];
+  for (const e of eventos) viewer.addEventListener?.(e, aplicar);
+  return () => {
+    for (const e of eventos) viewer.removeEventListener?.(e, aplicar);
+    try { if (previo !== undefined) prefs.set('wheelSetsPivot', previo); } catch { /* noop */ }
   };
 }
