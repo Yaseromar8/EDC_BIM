@@ -16,6 +16,7 @@ import { findLeafNodes, getBulkProperties, calculateDynamicFilterBucketsNative, 
 import IconMarkupExtension from '../aps/extensions/IconMarkupExtension';
 import LOB4DExtension from '../aps/extensions/LOB4DExtension';
 import { encenderFuncionesDelMotor } from '../lib/funcionesDelMotor';
+import { elegirMotorGrafico } from '../lib/motorGrafico';
 import { DataVizEngine } from '../aps/utils/DataVizEngine';
 
 const BACKEND_URL = (typeof window !== 'undefined' && window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) ? 'https://visor-ecd-backend-va.onrender.com' : (import.meta.env.VITE_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname === 'localhost' ? 'http://localhost:3000' : (typeof window !== 'undefined' && window.location.hostname.match(/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/) ? `http://${window.location.hostname}:3000` : 'https://visor-ecd-backend-va.onrender.com')));
@@ -596,6 +597,9 @@ const Viewer = ({
             const delMotor = encenderFuncionesDelMotor(window.Autodesk?.Viewing, window.location.search, window.localStorage);
             if (delMotor.modo !== 'todo' || delMotor.fallidas.length) console.info('[APS LMV] funciones del motor', delMotor);
 
+            // MOTOR GRÁFICO (2-dic-2026, docs/rendimiento/22 §1.5): WebGPU por navegador con `?graficos=webgpu`.
+            const motorGrafico = elegirMotorGrafico(options, window.location.search, window.localStorage);
+
             Autodesk.Viewing.Initializer(options, () => {
                 console.log(`[APS LMV] ⏱️ ${performance.now().toFixed(2)}ms - Evento: INITIALIZATION_FINISHED - Entorno WebGL listo.`);
                 isInitializingRef.current = false; // Init finished
@@ -667,6 +671,9 @@ const Viewer = ({
                 viewer.start(undefined, undefined, undefined, undefined, {
                     webglInitParams: { alpha: true }
                 });
+                // El motor que de verdad quedó (si WebGPU no arranca, el de Autodesk vuelve solo a WebGL).
+                window.__motorGrafico = { pedido: motorGrafico, enUso: viewer.impl?._useWebGPU ? 'webgpu' : 'webgl' };
+                if (motorGrafico !== 'webgl') console.info('[APS LMV] motor gráfico', window.__motorGrafico);
                 
                 // Expose globally for panels and extensions
                 window.viewer = viewer;
