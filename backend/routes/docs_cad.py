@@ -113,6 +113,28 @@ def _ensure_bucket(token):
     return None, 'No se pudo preparar el bucket APS: %s' % r.text[:200]
 
 
+# Autodesk firma como mucho 25 trozos por peticion (signeds3upload, `parts`).
+PARTES_POR_TANDA = 25
+
+
+def _firmar_tanda(token, bucket, object_key, primera, cuantas, upload_key=None):
+    """URL firmadas para los trozos `primera`..`primera + cuantas - 1` (60 min).
+
+    La primera tanda abre la subida y trae su `uploadKey`; las siguientes la
+    reutilizan, porque todos los trozos son de la MISMA subida multiparte."""
+    url = ('%s/oss/v2/buckets/%s/objects/%s/signeds3upload?firstPart=%d&parts=%d&minutesExpiration=60'
+           % (APS_BASE, bucket, object_key, primera, cuantas))
+    if upload_key:
+        url += '&uploadKey=%s' % upload_key
+    r = requests.get(url, headers=_headers(token), timeout=60)
+    if not r.ok:
+        return None, 'No se pudo pedir la URL de subida: %s' % r.text[:200]
+    info = r.json()
+    if not info.get('urls'):
+        return None, 'APS no devolvio URL de subida'
+    return info, None
+
+
 def _upload_to_oss(token, bucket, object_key, source, size=None, avisar=None):
     """Sube por S3 firmado (la subida directa a OSS esta descontinuada).
 
@@ -145,16 +167,17 @@ def _upload_to_oss(token, bucket, object_key, source, size=None, avisar=None):
     # defecto (se veia en la URL: X-Amz-Expires=119) y un modelo de obra no cabe
     # en dos minutos: la URL caducaba a mitad de subida y el trozo moria con un
     # EOF de SSL, que ademas no se parece en nada a "ha caducado".
-    r = requests.get(
-        '%s/oss/v2/buckets/%s/objects/%s/signeds3upload?parts=%d&minutesExpiration=60'
-        % (APS_BASE, bucket, object_key, partes),
-        headers=_headers(token), timeout=60)
-    if not r.ok:
-        return None, 'No se pudo pedir la URL de subida: %s' % r.text[:200]
-    info = r.json()
-    urls = info.get('urls') or []
-    if not urls:
-        return None, 'APS no devolvio URL de subida'
+    #
+    # EN TANDAS DE 25 (2-dic-2026, docs/visor/85). Autodesk firma como mucho 25
+    # trozos por peticion: con trozos de 90 MB eso eran los 2 GB del tope de
+    # subida. Los RVT de arquitectura del hospital pesan hasta 3,1 GB, asi que el
+    # resto se pide con la MISMA uploadKey (`firstPart`), y cada tanda justo
+    # antes de usarla: sus URL tambien caducan a los 60 minutos.
+    info, error = _firmar_tanda(token, bucket, object_key, 1, min(partes, PARTES_POR_TANDA))
+    if error:
+        return None, error
+    upload_key = info.get('uploadKey')
+    urls = list(info.get('urls') or [])
 
     class _Ventana:
         """Un tramo del fichero como objeto legible: requests lo envia a
@@ -203,29 +226,36 @@ def _upload_to_oss(token, bucket, object_key, source, size=None, avisar=None):
         return ultimo
 
     if isinstance(source, (bytes, bytearray)):
-        trozos = [source[i * PART_SIZE:(i + 1) * PART_SIZE] for i in range(len(urls))]
-        for i, (url, trozo) in enumerate(zip(urls, trozos), start=1):
-            fallo = _subir_trozo(url, trozo, i)
-            if fallo:
-                return None, fallo
-            _contar(i)
+        total = len(source)
+        trozo_de = lambda i: source[(i - 1) * PART_SIZE:i * PART_SIZE]
     else:
         source.seek(0, os.SEEK_END)
         total = source.tell()
-        for i, url in enumerate(urls, start=1):
-            ini = (i - 1) * PART_SIZE
-            tam = min(PART_SIZE, total - ini)
-            if tam <= 0:
-                break
-            fallo = _subir_trozo(url, _Ventana(source, ini, tam), i)
-            if fallo:
-                return None, fallo
-            _contar(i)
+        trozo_de = lambda i: _Ventana(source, (i - 1) * PART_SIZE, min(PART_SIZE, total - (i - 1) * PART_SIZE))
+    if size is None and total:
+        partes = max(1, (total + PART_SIZE - 1) // PART_SIZE)   # sin tamaño declarado, el del contenido
+
+    es_fichero = not isinstance(source, (bytes, bytearray))
+    for i in range(1, partes + 1):
+        if es_fichero and (i - 1) * PART_SIZE >= total:
+            break                                  # como antes: el fichero se acabó antes que el tamaño declarado
+        if i > len(urls):
+            mas, error = _firmar_tanda(token, bucket, object_key, i, min(PARTES_POR_TANDA, partes - i + 1),
+                                       upload_key)
+            if error:
+                return None, error
+            urls.extend(mas.get('urls') or [])
+            if i > len(urls):
+                return None, 'APS no devolvio URL para el bloque %d' % i
+        fallo = _subir_trozo(urls[i - 1], trozo_de(i), i)
+        if fallo:
+            return None, fallo
+        _contar(i)
 
     done = requests.post(
         '%s/oss/v2/buckets/%s/objects/%s/signeds3upload' % (APS_BASE, bucket, object_key),
         headers=_headers(token, {'Content-Type': 'application/json'}),
-        json={'uploadKey': info.get('uploadKey')}, timeout=300)
+        json={'uploadKey': upload_key}, timeout=300)
     if not done.ok:
         return None, 'APS rechazo el cierre de la subida: %s' % done.text[:200]
 

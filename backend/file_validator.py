@@ -14,6 +14,8 @@ Uso:
 import os
 
 # ── Tipos MIME permitidos por categoria ─────────────────────────────────────
+MAX_MB_MODELOS = 5120
+
 ALLOWED_TYPES = {
     # Documentos tecnicos
     # EL PDF ES EL FORMATO DEL EXPEDIENTE: mismo techo que el resto de lo
@@ -44,9 +46,11 @@ ALLOWED_TYPES = {
     'application/vnd.openxmlformats-officedocument.presentationml.presentation':
                                               {'max_mb': 200, 'extensions': ['.pptx']},
 
-    # Formatos CAD / BIM — modelos federados (RVT/NWD/IFC) llegan a 1-2 GB.
-    'application/octet-stream':               {'max_mb': 2048, 'extensions': ['.dwg', '.dxf', '.rvt', '.rfa', '.ifc', '.nwd', '.nwc']},
-    'model/ifc':                              {'max_mb': 2048, 'extensions': ['.ifc']},
+    # Formatos CAD / BIM — modelos federados (RVT/NWD/IFC). 5 GB desde el 2-dic-2026: los RVT de arquitectura del
+    # hospital de Sechura pesan hasta 3,1 GB. La copia a Autodesk va en tandas de 25 trozos (routes/docs_cad.py,
+    # tests/test_subida_oss_por_tandas.py); antes 25 trozos de 90 MB eran el techo real de 2 GB.
+    'application/octet-stream':               {'max_mb': MAX_MB_MODELOS, 'extensions': ['.dwg', '.dxf', '.rvt', '.rfa', '.ifc', '.nwd', '.nwc']},
+    'model/ifc':                              {'max_mb': MAX_MB_MODELOS, 'extensions': ['.ifc']},
 
     # Imagenes de terreno (fotos de campo)
     'image/jpeg':                             {'max_mb': 30,  'extensions': ['.jpg', '.jpeg']},
@@ -76,8 +80,8 @@ BLOCKED_EXTENSIONS = {
     '.py', '.php', '.asp', '.aspx', '.jsp', '.rb', '.pl', '.cgi', '.htaccess'
 }
 
-# Limite global absoluto (failsafe)
-ABSOLUTE_MAX_MB = 2048
+# Limite global absoluto (failsafe): el de los modelos, que son lo mas pesado.
+ABSOLUTE_MAX_MB = MAX_MB_MODELOS
 
 
 class FileValidationError(Exception):
