@@ -1,5 +1,6 @@
 import React, { useRef, useState, useMemo, useCallback, useEffect } from 'react';
 import HeatmapConfigPanel from './HeatmapConfigPanel';
+import { agruparModelos, debeAgrupar, partesDelNombre } from '../lib/gruposDeModelos.js';
 import { facetItems, searchFacetItems, filterFeedback, filterValueColor } from '../lib/filterPresentation';
 import {
     GearIcon,
@@ -491,6 +492,35 @@ const TandemFilterPanel = ({
     }, [allPropertyObjects]);
     // Shared URN normalizer for consistent comparisons
     const isUrnHidden = (urn) => hiddenModelUrns.some(u => normUrn(u) === normUrn(urn));
+
+    // SOURCES COMO EL PANEL DE MODELOS (2-dic-2026, docs/visor/84). El número de cada fuente era un «1» fijo; ahora son
+    // sus elementos en el inventario (se recuenta con cada inventario nuevo). Desde dos modelos, agrupados por
+    // especialidad (del nombre ISO 19650) con una casilla por grupo, y el nombre recortado por el medio.
+    const [revisionInventario, setRevisionInventario] = useState(0);
+    useEffect(() => {
+        const alLlegar = () => setRevisionInventario(v => v + 1);
+        window.addEventListener('inventory-ready', alLlegar);
+        return () => window.removeEventListener('inventory-ready', alLlegar);
+    }, []);
+    const elementosPorFuente = useMemo(() => {
+        const cuenta = new Map();
+        for (const f of window.postgresInventory || []) {
+            const u = normUrn(f.source_urn || f.model_urn);
+            cuenta.set(u, (cuenta.get(u) || 0) + 1);
+        }
+        return cuenta;
+        // El inventario es global (window.postgresInventory): se recuenta cuando llega uno nuevo o cambian los modelos.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [revisionInventario, models]);
+    const gruposDeFuentes = useMemo(() => agruparModelos(models, m => m.name || m.label), [models]);
+    const agruparFuentes = debeAgrupar(gruposDeFuentes, models.length);
+    const alternarGrupoDeFuentes = (g) => {
+        const urns = g.modelos.map(m => normUrn(m.urn));
+        const todosVisibles = g.modelos.every(m => !isUrnHidden(m.urn));
+        setHiddenModelUrns(prev => (todosVisibles
+            ? [...new Set([...prev.map(normUrn), ...urns])]
+            : prev.filter(u => !urns.includes(normUrn(u)))));
+    };
     const visibleCount = models.filter(m => !isUrnHidden(m.urn)).length;
 
     // ── Coloreo por FUENTE (paridad Tandem, MISMO patrón que "color by
@@ -841,12 +871,10 @@ const TandemFilterPanel = ({
                     )}
 
                     <ul className={`tandem-list ${expandedFilters['sources'] !== false ? 'open' : ''}`}>
-                        {models
-                            .filter(model => {
-                                const sq = (facetSearch['sources']?.query || '').toLowerCase();
-                                return !sq || model.label.toLowerCase().includes(sq);
-                            })
-                            .map(model => {
+                        {(() => {
+                            const sq = (facetSearch['sources']?.query || '').toLowerCase();
+                            const coincide = model => !sq || model.label.toLowerCase().includes(sq) || String(model.name || '').toLowerCase().includes(sq);
+                            const filaDeFuente = (model, dentro = false) => {
                                 const effColor = sourceTintOf(model.urn);
                                 const isNone = effColor === 'none';
                                 const dotStyle = !sourcesColorOn ? {} : (isNone
@@ -854,7 +882,7 @@ const TandemFilterPanel = ({
                                     : { backgroundColor: effColor, border: `1px solid ${effColor}`, boxShadow: `0 0 6px ${effColor}55` });
                                 return (
                                     <React.Fragment key={model.urn}>
-                                        <li className="tandem-item">
+                                        <li className="tandem-item" style={dentro ? { paddingLeft: '20px' } : undefined}>
                                             <label className="tandem-item-label">
                                                 <span className="tandem-cb-container" onClick={e => { e.preventDefault(); handleToggleModelVisibility(model.urn); }}>
                                                     <div className="tandem-cb-wrap">
@@ -865,7 +893,11 @@ const TandemFilterPanel = ({
                                                         </div>
                                                     </div>
                                                 </span>
-                                                <span className="tandem-item-text" title={model.label}>{model.label.replace(' (Gemelo)', '')}</span>
+                                                {(() => { const n = partesDelNombre((model.name || model.label).replace(' (Gemelo)', '')); return (
+                                                    <span className="tandem-item-text" title={model.name || model.label} style={{ display: 'flex', minWidth: 0 }}>
+                                                        {n.inicio && <span style={{ flex: '0 1000 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#72706b' }}>{n.inicio}</span>}
+                                                        <span style={{ flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.final}</span>
+                                                    </span>); })()}
                                                 {model.source === 'GEMELO' && (
                                                     <span style={{
                                                         fontSize: '12px', fontWeight: 'bold', background: '#e67e22', color: '#fff',
@@ -876,7 +908,7 @@ const TandemFilterPanel = ({
                                                 )}
                                             </label>
                                             <div className="tandem-item-right">
-                                                <span className="tandem-count-badge">1</span>
+                                                <span className="tandem-count-badge" title="Elementos de este modelo en el inventario">{(elementosPorFuente.get(normUrn(model.urn)) || 0) ? elementosPorFuente.get(normUrn(model.urn)).toLocaleString('es-PE') : '—'}</span>
                                                 <div
                                                     className={`tandem-color-box ${sourcesColorOn ? '' : 'default'}`}
                                                     style={{ ...dotStyle, cursor: sourcesColorOn ? 'pointer' : 'default', transition: 'all 0.2s' }}
@@ -946,7 +978,45 @@ const TandemFilterPanel = ({
                                         )}
                                     </React.Fragment>
                                 );
-                            })}
+                            };
+                            if (!agruparFuentes) return models.filter(coincide).map(m => filaDeFuente(m));
+                            return gruposDeFuentes.map(g => {
+                                const enLaBusqueda = g.modelos.filter(coincide);
+                                if (sq && !enLaBusqueda.length) return null;
+                                const clave = 'sources:' + g.codigo;
+                                const abierto = sq ? true : !!expandedFilters[clave];
+                                const visibles = g.modelos.filter(m => !isUrnHidden(m.urn)).length;
+                                const todos = visibles === g.modelos.length, ninguno = visibles === 0;
+                                const elementos = g.modelos.reduce((n, m) => n + (elementosPorFuente.get(normUrn(m.urn)) || 0), 0);
+                                return (
+                                    <React.Fragment key={clave}>
+                                        <li className="tandem-item" onClick={() => setExpandedFilters(prev => ({ ...prev, [clave]: !prev[clave] }))}>
+                                            <label className="tandem-item-label">
+                                                <span className="tandem-cb-container" title={todos ? 'Ocultar el grupo' : 'Mostrar el grupo'}
+                                                    onClick={e => { e.preventDefault(); e.stopPropagation(); alternarGrupoDeFuentes(g); }}>
+                                                    <div className="tandem-cb-wrap">
+                                                        <div className={`tandem-cb-box ${!ninguno ? 'checked' : ''} ${!todos ? 'active' : ''}`}>
+                                                            <svg viewBox="0 0 24 24" preserveAspectRatio="xMidYMid meet" className="tandem-cb-icon">
+                                                                {!todos && !ninguno
+                                                                    ? <line x1="6" y1="12" x2="18" y2="12" stroke="#fff" strokeWidth="3" />
+                                                                    : <path fill="none" stroke={todos ? '#fff' : 'transparent'} strokeWidth="3" d="M6,11.3 L10.3,16 L18,6.2" />}
+                                                            </svg>
+                                                        </div>
+                                                    </div>
+                                                </span>
+                                                <span style={{ color: '#72706b', fontSize: '11px', width: '10px', flex: 'none' }}>{abierto ? '▾' : '▸'}</span>
+                                                <span className="tandem-item-text" style={{ fontWeight: 500 }} title={g.rotulo}>{g.rotulo}</span>
+                                                <span style={{ color: '#72706b', fontSize: '12px', flex: 'none' }}>{todos ? g.modelos.length : `${visibles}/${g.modelos.length}`}</span>
+                                            </label>
+                                            <div className="tandem-item-right">
+                                                <span className="tandem-count-badge" title={`${elementos.toLocaleString('es-PE')} elementos en el inventario`}>{elementos ? elementos.toLocaleString('es-PE') : '—'}</span>
+                                            </div>
+                                        </li>
+                                        {abierto && (sq ? enLaBusqueda : g.modelos).map(m => filaDeFuente(m, true))}
+                                    </React.Fragment>
+                                );
+                            });
+                        })()}
                     </ul>
                 </div>
 
