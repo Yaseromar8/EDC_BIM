@@ -143,3 +143,20 @@ Producción `4efaaa21` (backend) y visor `1244a187`. Mismo frente, misma pestañ
 - Pruebas: `tests/test_inventario_columnas.py` 76/76 (una lectura = los mismos bytes que dos; lo guardado se lee sin
   reconstruir; huella y versión en el nombre; se prepara una vez; sin GCS y con GCS caído, se sirve igual; un fallo al
   preparar no rompe la extracción).
+
+### Medido tras desplegar `6cef1271` (2-dic-2026, Sechura, 26 RVT, 144.478 filas)
+
+| Inventario listo | Normal | Estrecho antes | Estrecho ahora |
+|---|---|---|---|
+| Primera vez en un navegador (sin su caché) | 26,8 s | 100,6 s | **17,3 s** (vistas leídas de GCS: ≤ 0,95 s por modelo) |
+| Con la caché del navegador | 17,3–18,0 s | 6,9–7,2 s | 6,9–7,2 s |
+| Primera vez de todas tras una extracción nueva | — | — | se preparan al terminar la extracción |
+
+La apertura que construyó y guardó las 26 vistas por primera vez tardó 109 s (la de antes de que existieran). Desde ahí,
+estrecho es más rápido que normal en los dos casos.
+
+### Activado por defecto (2-dic-2026, «vamos» del dueño)
+
+`inventarioEstrechoActivo` devuelve `true` salvo `?estrecho=0` en la visita, o `localStorage['alephia.inventarioEstrecho']`
+= `"apagado"` (o `{"apagado":["<frente>"]}`) en un navegador. Los enlaces compartidos siguen leyendo el frente entero,
+como antes (no usan las piezas por modelo). Pendiente: medir la memoria con cada modo en una pestaña nueva.

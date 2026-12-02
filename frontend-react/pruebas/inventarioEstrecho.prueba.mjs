@@ -3,7 +3,8 @@
 // en el formato de backend/inventario_columnas.py. JUEZ: la carga completa de siempre.
 //   node frontend-react/pruebas/inventarioEstrecho.prueba.mjs
 import zlib from 'node:zlib';
-import { cargarInventarioPorModelo, asegurarColumnas, estrechoDelInventario, columnasSinBajar, clavesDeVistaV2, lectorConColumnas }
+import { cargarInventarioPorModelo, asegurarColumnas, estrechoDelInventario, columnasSinBajar, clavesDeVistaV2, lectorConColumnas,
+         inventarioEstrechoActivo }
     from '../src/lib/inventarioPorModelo.js';
 import { inventoryRevision, clavesEscritasEnSitio } from '../src/lib/inventoryIdentity.js';
 import { ordenJsonb } from '../src/lib/columnasADemanda.js';
@@ -134,6 +135,18 @@ caso('sin inventario estrecho no hace nada', (await asegurarColumnas(completo.ma
         && r2.mappedData.some(f => f['Datos::Marca'] === 'M3') && r2.mappedData.some(f => f['Otros::Comentarios'] === 'revisar'));
     caso('con el inventario completo, las filas al momento', lectorConColumnas(() => completo.mappedData, ['Datos::Marca'], () => {})() === completo.mappedData);
     caso('sin inventario, null como siempre', lectorConColumnas(() => null, ['Datos::Marca'], () => {})() === null);
+}
+
+// ── El interruptor: encendido por defecto desde el 2-dic-2026 ──────────────────────────────────────────────────────
+{
+    const alm = v => ({ getItem: () => (v === undefined ? null : JSON.stringify(v)) });
+    caso('sin nada: estrecho', inventarioEstrechoActivo('F', alm(), ''));
+    caso('?estrecho=0 lo apaga en esa visita', !inventarioEstrechoActivo('F', alm(), '?estrecho=0'));
+    caso('«apagado» en el navegador lo apaga', !inventarioEstrechoActivo('F', alm('apagado'), ''));
+    caso('apagado solo para un frente', !inventarioEstrechoActivo('F', alm({ apagado: ['F'] }), '') && inventarioEstrechoActivo('G', alm({ apagado: ['F'] }), ''));
+    caso('?estrecho=1 lo enciende aunque esté apagado', inventarioEstrechoActivo('F', alm('apagado'), '?estrecho=1'));
+    caso('un valor roto no apaga nada', inventarioEstrechoActivo('F', { getItem: () => '{roto' }, ''));
+    caso('sin almacén ni dirección: estrecho', inventarioEstrechoActivo('F', null, undefined));
 }
 
 console.log(`${ok}/${ok + mal}`);

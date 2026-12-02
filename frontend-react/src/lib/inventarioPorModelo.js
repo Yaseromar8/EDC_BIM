@@ -180,9 +180,10 @@ export async function cargarInventarioPorModelo({ base, obraId, pedir, cajas, no
              modelos: modelos.length, desdeCache };
 }
 
-// EL INTERRUPTOR (docs/rendimiento/21 §4: hasta que el dueño lo apruebe, el inventario de siempre). Se enciende para
-// un frente con `localStorage['alephia.inventarioEstrecho'] = '["<frente>"]'` (o `"todos"`), o para una visita con
-// `?estrecho=1` en la dirección (`?estrecho=0` lo apaga aunque esté guardado).
+// EL INTERRUPTOR (docs/rendimiento/21). ENCENDIDO POR DEFECTO desde el 2-dic-2026 («vamos» del dueño, tras medirlo en
+// Sechura: primera vez 17,3 s frente a 26,8 s del completo; con caché ~7 s frente a 17–18 s). Para volver al inventario
+// completo: `?estrecho=0` en una visita, o `localStorage['alephia.inventarioEstrecho'] = '"apagado"'` en un navegador
+// (o la lista de frentes donde apagarlo: '{"apagado":["<frente>"]}'). `?estrecho=1` lo enciende aunque esté apagado.
 export const CLAVE_INTERRUPTOR_ESTRECHO = 'alephia.inventarioEstrecho';
 export function inventarioEstrechoActivo(obraId, almacen = globalThis.localStorage, busqueda = globalThis.location?.search) {
     try {
@@ -192,8 +193,10 @@ export function inventarioEstrechoActivo(obraId, almacen = globalThis.localStora
     } catch { /* sin dirección */ }
     try {
         const v = JSON.parse(almacen?.getItem(CLAVE_INTERRUPTOR_ESTRECHO) || 'null');
-        return v === 'todos' || (Array.isArray(v) && v.includes(obraId));
-    } catch { return false; }
+        if (v === 'apagado') return false;
+        if (v && Array.isArray(v.apagado) && v.apagado.includes(obraId)) return false;
+    } catch { /* un valor roto no apaga nada */ }
+    return true;
 }
 
 /**
