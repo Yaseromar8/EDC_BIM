@@ -734,6 +734,125 @@ def _construir_vista(scope, linaje, activa, vista, claves=None):
     return salida.getvalue()
 
 
+# ── VISTAS PREPARADAS Y GUARDADAS (2-dic-2026, docs/rendimiento/21 §E4) ──────────────────────────────────────────
+# Medido en producción con Sechura (26 RVT): la primera apertura en estrecho tardó 100,6 s porque cada proceso del
+# servidor preparaba, la primera vez que se le pedían, la vista base (hasta 15,8 s por modelo) y el catálogo (10,9 s),
+# leyendo DOS veces el modelo entero de la base; y lo preparado vivía solo en la memoria de ESE proceso: otro proceso,
+# un reinicio o un despliegue volvían a empezar. Ahora:
+#   - base y catálogo salen de UNA lectura (`_construir_base_y_catalogo`);
+#   - lo construido se guarda en GCS con la huella y la versión en el nombre (inmutable: una huella, unos bytes), y
+#     cualquier proceso lo lee de ahí antes de construir;
+#   - al terminar una extracción se preparan las dos (`preparar_vistas`), así nadie espera al abrir.
+# Sin GCS (pruebas, local sin bucket) todo sigue funcionando: solo no se guarda.
+_PREFIJO_VISTAS = "inventario-vistas"
+
+
+def _etiqueta_de_vista(huella, vista, claves=None):
+    import inventario_columnas as ic
+    sufijo = ".%s.v%d" % (vista, ic.VERSION_COLUMNAS)
+    if claves:
+        sufijo += "." + hashlib.sha256(json.dumps(claves).encode()).hexdigest()[:16]
+    return '"' + huella + sufijo + '"'
+
+
+def _nombre_guardado(scope, linaje, etiqueta):
+    carpeta = hashlib.sha256(json.dumps([scope, linaje]).encode()).hexdigest()[:24]
+    return "%s/%s/%s.gz" % (_PREFIJO_VISTAS, carpeta, etiqueta.strip('"'))
+
+
+def _bucket_de_vistas():
+    nombre = os.environ.get("GCS_BUCKET_NAME")
+    if not nombre or nombre == "TU_BUCKET_AQUI":
+        return None
+    from gcs_manager import get_storage_client
+    return get_storage_client().bucket(nombre)
+
+
+def _almacen_leer(nombre):
+    """Los bytes guardados, o None (no está, o no hay GCS, o falló: se construye)."""
+    try:
+        bucket = _bucket_de_vistas()
+        if bucket is None:
+            return None
+        from google.cloud.exceptions import NotFound
+        try:
+            return bucket.blob(nombre).download_as_bytes()
+        except NotFound:
+            return None
+    except Exception as exc:
+        print("[inventario] vista guardada no leída (%s): %s" % (nombre, str(exc)[:120]))
+        return None
+
+
+def _almacen_guardar(nombre, datos):
+    try:
+        bucket = _bucket_de_vistas()
+        if bucket is None:
+            return False
+        from gcs_manager import CACHE_INMUTABLE
+        blob = bucket.blob(nombre)
+        blob.cache_control = CACHE_INMUTABLE
+        blob.upload_from_string(datos, content_type="application/gzip")
+        return True
+    except Exception as exc:
+        print("[inventario] vista no guardada (%s): %s" % (nombre, str(exc)[:120]))
+        return False
+
+
+def _construir_base_y_catalogo(scope, linaje, activa):
+    """(base, catálogo) en UNA lectura: el catálogo mira cada fila completa (con la capa plata) y la base la escribe
+    estrecha. Los mismos bytes que `_construir_vista(…, 'base')` y `_construir_vista(…, 'catalogo')` por separado."""
+    import inventario_columnas as ic
+    version, del_linaje = source_identity(activa)
+    if (version, del_linaje) != (activa, linaje):
+        raise IdentityError("INVENTORY_PER_MODEL_UNAVAILABLE")
+    catalogo = ic.Catalogo()
+
+    def estrechar_contando(row):
+        catalogo.anadir(row)
+        return ic.estrechar(row)
+    base = _gzip_de_filas(lambda repo: repo.iter_inventory(scope, allowed_scopes=[scope], source_urn=activa),
+                          transformar=estrechar_contando)
+    salida = io.BytesIO()
+    with gzip.GzipFile(fileobj=salida, mode="wb", compresslevel=_GZIP_NIVEL, mtime=0) as comprimido:
+        comprimido.write(json.dumps(catalogo.resultado(), ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    return base, salida.getvalue()
+
+
+def _servir_vista(scope, linaje, pieza, vista, claves, etiqueta):
+    """(bytes, origen) de una vista: GCS si ya está; si no, se construye (base y catálogo juntos) y se guarda."""
+    huella, activa = pieza["huella"], pieza["source_urn"]
+    guardado = _almacen_leer(_nombre_guardado(scope, linaje, etiqueta))
+    if guardado is not None:
+        return guardado, "almacen"
+    if vista in ("base", "catalogo"):
+        base, catalogo = _construir_base_y_catalogo(scope, linaje, activa)
+        for nombre_vista, cuerpo in (("base", base), ("catalogo", catalogo)):
+            otra = _etiqueta_de_vista(huella, nombre_vista)
+            _cache_put(("pieza", scope, linaje, otra), huella, cuerpo)
+            _almacen_guardar(_nombre_guardado(scope, linaje, otra), cuerpo)
+        return (base if vista == "base" else catalogo), "miss"
+    cuerpo = _construir_vista(scope, linaje, activa, vista, claves)
+    _almacen_guardar(_nombre_guardado(scope, linaje, etiqueta), cuerpo)
+    return cuerpo, "miss"
+
+
+def preparar_vistas(scope, linaje):
+    """Deja preparadas y guardadas la base y el catálogo de la versión vigente de un modelo. Para llamarla al terminar
+    una extracción (routes/inventory.py). True si construyó; False si ya estaban, no hay pieza o no hay GCS."""
+    if _bucket_de_vistas() is None:
+        return False
+    with get_db_connection() as conn:
+        pieza = next((p for p in _piezas(conn, scope) if p["linaje"] == linaje), None)
+    if pieza is None:
+        return False
+    etiquetas = [_etiqueta_de_vista(pieza["huella"], v) for v in ("base", "catalogo")]
+    if all(_almacen_leer(_nombre_guardado(scope, linaje, e)) is not None for e in etiquetas):
+        return False
+    _servir_vista(scope, linaje, pieza, "base", None, etiquetas[0])
+    return True
+
+
 def inventory_piece_request(*, forced_scope=None):
     try:
         linaje, huella = request.args.get("linaje"), request.args.get("huella")
@@ -760,13 +879,7 @@ def inventory_piece_request(*, forced_scope=None):
             pieza = next((p for p in _piezas(conn, scope, excluir) if p["linaje"] == linaje), None)
             if pieza is None or pieza["huella"] != huella:
                 raise IdentityError("INVENTORY_PIECE_STALE")
-        sufijo = ""
-        if vista is not None:
-            import inventario_columnas as ic
-            sufijo = ".%s.v%d" % (vista, ic.VERSION_COLUMNAS)
-            if claves:
-                sufijo += "." + hashlib.sha256(json.dumps(claves).encode()).hexdigest()[:16]
-        etiqueta = '"' + huella + sufijo + '"'
+        etiqueta = ('"' + huella + '"') if vista is None else _etiqueta_de_vista(huella, vista, claves)
         if etiqueta in [e.strip() for e in (request.headers.get("If-None-Match") or "").split(",")]:
             response = Response(status=304)
         else:
@@ -779,10 +892,11 @@ def inventory_piece_request(*, forced_scope=None):
                 with cerrojo:
                     cuerpo = _cache_get(ranura, huella)
                     if cuerpo is None:
-                        cuerpo = (_construir_pieza(scope, linaje, pieza["source_urn"]) if vista is None
-                                  else _construir_vista(scope, linaje, pieza["source_urn"], vista, claves))
+                        if vista is None:
+                            cuerpo, origen = _construir_pieza(scope, linaje, pieza["source_urn"]), "miss"
+                        else:
+                            cuerpo, origen = _servir_vista(scope, linaje, pieza, vista, claves, etiqueta)
                         _cache_put(ranura, huella, cuerpo)
-                        origen = "miss"
             # El cuerpo va COMPRIMIDO como contenido (no como Content-Encoding): el visor lo guarda tal cual en su
             # caché y lo descomprime al leerlo, así en disco ocupa lo mismo que en la red.
             response = Response(cuerpo, content_type="application/gzip")

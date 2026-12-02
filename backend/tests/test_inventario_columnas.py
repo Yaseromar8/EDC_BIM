@@ -14,7 +14,7 @@ import pytest
 
 import inventario_columnas as ic
 import inventory_http as ih
-from tests.test_inventario_por_modelo import (FRENTE, LA, LB, VA, app, base, rutas)  # noqa: F401  (fixtures)
+from tests.test_inventario_por_modelo import (FRENTE, LA, LB, VA, VB, app, base, rutas)  # noqa: F401  (fixtures)
 
 # Una fila con la forma real (grupos de un RVT de 1_CANAL, medido el 2-dic-2026).
 FILA = {
@@ -184,3 +184,80 @@ def test_cada_vista_tiene_su_cache_y_su_304(rutas):
     assert cab['X-Inventory-Cache'] == 'miss' and _vista(LA, 'hA', 'base')[2]['X-Inventory-Cache'] == 'hit'
     assert _vista(LA, 'hA', 'base', **{'If-None-Match': cab['ETag']})[0] == 304
     assert _vista(LA, 'hA', 'catalogo', **{'If-None-Match': cab['ETag']})[0] == 200   # otra vista, otra etiqueta
+
+
+# ── Vistas preparadas y guardadas (docs/rendimiento/21 §E4) ─────────────────────────────────────────────────────────
+
+@pytest.fixture
+def almacen(monkeypatch):
+    guardado = {}
+    monkeypatch.setattr(ih, '_almacen_leer', lambda nombre: guardado.get(nombre))
+    monkeypatch.setattr(ih, '_almacen_guardar', lambda nombre, datos: guardado.__setitem__(nombre, datos) or True)
+    monkeypatch.setattr(ih, '_bucket_de_vistas', lambda: object())
+    return guardado
+
+
+def test_base_y_catalogo_en_una_lectura_son_los_mismos_bytes(rutas):
+    base, catalogo = ih._construir_base_y_catalogo(FRENTE, LB, VB)
+    assert base == ih._construir_vista(FRENTE, LB, VB, 'base')
+    assert catalogo == ih._construir_vista(FRENTE, LB, VB, 'catalogo')
+
+
+def test_lo_construido_se_guarda_y_otro_proceso_lo_lee_sin_reconstruir(rutas, almacen, monkeypatch):
+    construcciones = []
+    original = ih._construir_base_y_catalogo
+    monkeypatch.setattr(ih, '_construir_base_y_catalogo', lambda *a: construcciones.append(a) or original(*a))
+    estado, base, cab = _vista(LA, 'hA', 'base')
+    assert estado == 200 and cab['X-Inventory-Cache'] == 'miss' and len(construcciones) == 1
+    assert len(almacen) == 2                                   # base y catálogo, de la misma lectura
+    ih._cache.clear()                                          # otro proceso, o tras un reinicio
+    estado, catalogo, cab = _vista(LA, 'hA', 'catalogo')
+    assert estado == 200 and cab['X-Inventory-Cache'] == 'almacen' and len(construcciones) == 1
+    assert json.loads(gzip.decompress(catalogo))['columnas']
+    ih._cache.clear()
+    assert _vista(LA, 'hA', 'base')[1] == base                 # mismos bytes desde el almacén
+
+
+def test_la_etiqueta_y_el_nombre_guardado_llevan_huella_y_version(rutas):
+    e = ih._etiqueta_de_vista('hA', 'base')
+    assert e == '"hA.base.v%d"' % ic.VERSION_COLUMNAS
+    assert ih._nombre_guardado(FRENTE, LA, e).endswith('/hA.base.v%d.gz' % ic.VERSION_COLUMNAS)
+    assert ih._nombre_guardado(FRENTE, LA, e) != ih._nombre_guardado(FRENTE, LB, e)
+
+
+def test_al_terminar_la_extraccion_se_preparan_una_vez(rutas, almacen):
+    assert ih.preparar_vistas(FRENTE, LA) is True and len(almacen) == 2
+    assert ih.preparar_vistas(FRENTE, LA) is False             # ya estaban
+    assert ih.preparar_vistas(FRENTE, 'urn:adsk.wipprod:dm.lineage:NOESTA') is False
+
+
+def test_sin_gcs_no_se_guarda_ni_se_prepara_y_se_sirve_igual(rutas, monkeypatch):
+    monkeypatch.setattr(ih, '_bucket_de_vistas', lambda: None)
+    assert ih._almacen_leer('x') is None and ih._almacen_guardar('x', b'y') is False
+    assert ih.preparar_vistas(FRENTE, LA) is False
+    assert _vista(LA, 'hA', 'base')[0] == 200
+
+
+def test_un_fallo_del_almacen_no_tumba_la_peticion(rutas, monkeypatch):
+    class Roto:
+        def blob(self, nombre):
+            raise RuntimeError('GCS caído')
+    monkeypatch.setattr(ih, '_bucket_de_vistas', lambda: Roto())
+    assert ih._almacen_leer('x') is None and ih._almacen_guardar('x', b'y') is False
+    assert _vista(LA, 'hA', 'catalogo')[0] == 200
+
+
+def test_preparar_tras_la_extraccion_va_aparte_y_un_fallo_no_rompe_nada(monkeypatch):
+    import threading
+    import routes.inventory as ri
+    llamadas, hecho = [], threading.Event()
+
+    def falla(scope, linaje):
+        llamadas.append((scope, linaje))
+        hecho.set()
+        raise RuntimeError('base caída')
+    monkeypatch.setattr(ih, 'preparar_vistas', falla)
+    ri._preparar_vistas_en_fondo(FRENTE, 'urn:adsk.wipprod:fs.file:vf.AAAA?version=3')   # no lanza
+    assert hecho.wait(5) and llamadas == [(FRENTE, LA)]
+    fuente = open(ri.__file__, encoding='utf-8').read()
+    assert "_preparar_vistas_en_fondo(target_urn, urn)" in fuente[fuente.index('def extract_metadata_task'):]

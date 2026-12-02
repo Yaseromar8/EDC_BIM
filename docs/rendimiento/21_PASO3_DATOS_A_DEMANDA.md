@@ -110,3 +110,36 @@ Cada etapa queda detrás de un **interruptor por frente** hasta que la pruebes. 
 | E2 visor | `lib/columnasADemanda.js`, `inventarioPorModelo.js` (`estrecho`, `asegurarColumnas`, `columnasSinBajar`), Filtros (`filterRuntimeBridge.js`), Planilla (selector con catálogo, visibles por defecto = bajadas, pide al elegir), Tablero | Datos reales: 1_DRENAJE 2.954 + 1_CANAL 13.766 filas, estrecho + columnas = completo, valor a valor. Visor local Drenaje: 71 vs 205 claves por fila; filtro por una propiedad no bajada = 2.508 coincidencias exactas en 0,75 s; columna elegida en la Planilla, bajada y mostrada |
 | E3 | Vistas guardadas: las columnas de la vista se piden antes de comprobar sus filtros (`clavesDeVistaV2`, `lectorConColumnas` en App, sin tocar el restaurador CLOSED); buscar en un parámetro, agrupar, filtrar u ordenar por una columna no bajada la pide; Excel avisa si una visible aún no llegó | Banco `inventarioEstrecho` 19/19. **Sin probar en vivo** la restauración (no hay vistas v2 en la base local). 4D: el escaneo por parámetro (fichero protegido) cae a las propiedades del visor de Autodesk si no encuentra el dato |
 | E4 | — | Falta medir el hospital: exige publicar E1 |
+
+## E4 · Medido en producción (2-dic-2026, Chrome del dueño, CS_SECHURA, 26 RVT, 144.478 filas)
+
+Producción `4efaaa21` (backend) y visor `1244a187`. Mismo frente, misma pestaña, abriendo con `?estrecho=0` y `?estrecho=1`.
+
+| | Normal | Estrecho |
+|---|---|---|
+| Inventario listo, con caché del navegador | 17,3 s · 18,0 s | **7,2 s · 6,9 s** |
+| Todo listo (26 modelos 3D + Filtros) | ~58 s · 69 s | **39,7 s · 45,2 s** |
+| Inventario listo, primera vez (sin caché) | 26,8 s (18,3 MB) | **100,6 s** (4,4 MB) |
+| Propiedades por fila | 185 | **32** |
+
+- **Primera vez en estrecho, lenta**: el servidor prepara la pieza estrecha y el catálogo de cada modelo la primera vez
+  que se piden (hasta 15,8 s y 10,9 s por modelo, cada uno lee el modelo entero de la base), y las completas ya las
+  tenía en su caché. Pasa una vez por versión de modelo y servidor; luego el navegador las guarda. Arreglo propuesto:
+  prepararlas en el servidor al terminar cada extracción.
+- **Memoria: sin dato válido.** `performance.memory` subió con cada recarga en la misma pestaña, fuera cual fuera el
+  modo (959 → 1.672 → 1.785 → 2.539 → 3.330 → 4.055 MB, cerca del tope de 4.192): mide la pestaña acumulada y los
+  modelos 3D, no el inventario. Hay que medir cada modo en una pestaña nueva (Administrador de tareas de Chrome).
+
+### Arreglo de la primera vez (2-dic-2026, en local)
+
+- **Una lectura** por modelo para base y catálogo (`_construir_base_y_catalogo`): antes eran dos lecturas completas
+  (15,8 s + 10,9 s en el peor modelo de Sechura).
+- **Guardadas en GCS** (`inventario-vistas/<frente+linaje>/<huella>.<vista>.v<N>.gz`, inmutables): cualquier proceso
+  del servidor, y también tras un reinicio o un despliegue, las lee de ahí antes de construir. Sin GCS se sirve igual,
+  sin guardar; un fallo de GCS no tumba la petición.
+- **Preparadas al terminar cada extracción** (`preparar_vistas`, en un hilo aparte: la extracción ya dijo «completa» y
+  su candado no se alarga). Los modelos que ya estaban extraídos se preparan la primera vez que alguien los abre en
+  estrecho, y desde ahí quedan guardados para todos.
+- Pruebas: `tests/test_inventario_columnas.py` 76/76 (una lectura = los mismos bytes que dos; lo guardado se lee sin
+  reconstruir; huella y versión en el nombre; se prepara una vez; sin GCS y con GCS caído, se sirve igual; un fallo al
+  preparar no rompe la extracción).

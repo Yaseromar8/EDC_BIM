@@ -639,6 +639,22 @@ def _misma_vista(a, b):
     return bool(a.get('guid')) and a.get('guid') == b.get('guid')
 
 
+def _preparar_vistas_en_fondo(scope, urn):
+    """Al terminar una extracción, deja preparadas y guardadas la vista estrecha y el catálogo del modelo
+    (inventory_http.preparar_vistas, docs/rendimiento/21 §E4), en un hilo aparte: la extracción ya dijo «completa» y
+    su candado no se alarga. Un fallo aquí solo se anota: la vista se construirá al pedirla, como antes."""
+    def preparar():
+        try:
+            from inventory_identity import source_identity
+            from inventory_http import preparar_vistas
+            t0 = time.time()
+            if preparar_vistas(scope, source_identity(urn)[1]):
+                print(f"[Extractor] vistas estrecha y catálogo preparadas en {time.time() - t0:.1f} s")
+        except Exception as e:
+            print(f"[Extractor] vistas no preparadas (se harán al pedirlas): {str(e)[:160]}")
+    threading.Thread(target=preparar, daemon=True, name='preparar-vistas').start()
+
+
 def extract_metadata_task(urn, target_urn, job_id, purge_source_urns=None, scope_hint=None,
                           reuse_existing_snapshot=False, vista_pedida=None, compartir=False):
     """ Tarea en segundo plano para extraer metadata de Autodesk.
@@ -1343,6 +1359,8 @@ def extract_metadata_task(urn, target_urn, job_id, purge_source_urns=None, scope
                                     + (f' ({ejes_descartados} ejes de tuberías/conexiones descartados: no son elementos aparte).' if ejes_descartados else '.')})
         print(f"[Extractor] COMPLETADO: {total_instancias} activos insertados en PostgreSQL")
         print(f"[Extractor] ===== FIN JOB: {job_id} =====\n")
+        if target_urn != '__cmp__':
+            _preparar_vistas_en_fondo(target_urn, urn)
 
     except Exception as e:
         import traceback
