@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import './SourceFilesPanel.css';
 import { TODOS } from '../lib/conjuntosDeModelos.js';
-import { agruparModelos, debeAgrupar, filtrarModelos, leerAbiertos, guardarAbiertos, MIN_PARA_AGRUPAR } from '../lib/gruposDeModelos.js';
+import { agruparModelos, debeAgrupar, filtrarModelos, leerAbiertos, guardarAbiertos, partesDelNombre } from '../lib/gruposDeModelos.js';
+
+const MIN_PARA_BUSCADOR = 6;   // con menos modelos, un buscador estorba
 
 // --- ICONS ---
 
@@ -143,8 +145,8 @@ const BarraDeConjuntos = ({ c, total }) => {
                     {c.activo === null && <option value="" disabled>Personalizado</option>}
                 </select>
             </div>
-            <div className="sfp-conjuntos-fila sfp-conjuntos-pie">
-                <span className="sfp-conjuntos-cuenta">{cargados} de {total} cargados</span>
+            {(cargados < total || c.activo === null || actual) && <div className="sfp-conjuntos-fila sfp-conjuntos-pie">
+                {cargados < total && <span className="sfp-conjuntos-cuenta">{cargados} de {total} cargados</span>}
                 <span className="sfp-spacer" />
                 {c.activo === null && modo === null && (
                     <button className="sfp-conjuntos-btn" onClick={() => { setNombre(''); setModo('nombrar'); }}>Guardar como conjunto</button>
@@ -160,7 +162,7 @@ const BarraDeConjuntos = ({ c, total }) => {
                         <button className="sfp-conjuntos-btn sfp-conjuntos-btn--borrar" onClick={() => setModo('borrar')}>Borrar</button>
                     </>
                 )}
-            </div>
+            </div>}
             {modo === 'nombrar' && (
                 <form className="sfp-conjuntos-fila"
                     onSubmit={(e) => { e.preventDefault(); if (nombre.trim()) hacer(() => c.guardarComo(nombre.trim())); }}>
@@ -214,7 +216,7 @@ const SourceFilesPanel = ({
     const [abiertos, setAbiertos] = useState(() => leerAbiertos(frente));
     const [frenteAbiertos, setFrenteAbiertos] = useState(frente);
     if (frenteAbiertos !== frente) { setFrenteAbiertos(frente); setAbiertos(leerAbiertos(frente)); }
-    const conBuscador = models.length >= MIN_PARA_AGRUPAR;
+    const conBuscador = models.length >= MIN_PARA_BUSCADOR;
     const filtrados = useMemo(() => filtrarModelos(models, conBuscador ? busqueda : ''), [models, busqueda, conBuscador]);
     const grupos = useMemo(() => agruparModelos(models), [models]);
     const agrupar = debeAgrupar(grupos, models.length);
@@ -280,14 +282,24 @@ const SourceFilesPanel = ({
                                         onClick={(e) => e.stopPropagation()}
                                         onChange={() => conjuntos.alternar(model.id)} />
                                 )}
-                                <span className="sfp-label" title={model.label}>
-                                    <span className="sfp-label-text">{model.label}</span>
+                                <span className="sfp-label" title={[model.name || model.label,
+                                    isExtracting ? extractData.status : null, extractData?.fallo ? extractData.status : null].filter(Boolean).join('\n')}>
+                                    {(() => { const n = partesDelNombre(model.name || model.label); return (
+                                        <span className="sfp-label-text sfp-nombre">
+                                            {n.inicio && <span className="sfp-nombre-inicio">{n.inicio}</span>}
+                                            <span className="sfp-nombre-final">{n.final}</span>
+                                        </span>); })()}
+                                    {extractData?.fallo && !isExtracting && (
+                                        <span className="sfp-estado-fallo" aria-label="La extracción del inventario falló">⚠</span>
+                                    )}
                                     {versionNum && (
                                         <span className="sfp-version-badge">v{versionNum}</span>
                                     )}
                                 </span>
 
                                 <div className="sfp-spacer"></div>
+
+                                {isExtracting && <span className="sfp-estado-pct">{Math.round(extractData.progress || 0)} %</span>}
 
                                 {/* INLINE STATUS INDICATOR */}
                                 {checkStatus && (
@@ -366,30 +378,13 @@ const SourceFilesPanel = ({
                                 </div>
                             </div>
 
-                            {/* PROGRESO DE EXTRACCIÓN — debajo de la fila */}
+                            {/* PROGRESO DE EXTRACCIÓN: una línea fina bajo la fila (el texto, al pasar el ratón). Lo que dijo al
+                                terminar --éxito o fallo-- va al detalle; un fallo además deja el ⚠ junto al nombre, porque
+                                un modelo sin inventario bloquea el frente (409) y tiene que verse sin abrir nada. */}
                             {isExtracting && (
-                                <div className="sfp-extraction-bar" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 5 }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                        <div className="sfp-check-spinner" style={{ width: 10, height: 10 }} />
-                                        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                            {extractData.status || 'Extrayendo metadata'} · {Math.round(extractData.progress || 0)}%
-                                        </span>
-                                    </div>
-                                    <div style={{ height: 4, background: 'rgba(20, 20, 19,0.08)', borderRadius: 2, overflow: 'hidden' }}>
-                                        <div style={{ height: '100%', width: `${Math.round(extractData.progress || 0)}%`, background: '#507294', borderRadius: 2, transition: 'width 0.3s ease' }} />
-                                    </div>
-                                </div>
-                            )}
-
-                            {/* COMO TERMINÓ — antes la barra desaparecía y un error o un corte no
-                                se veían en ningún sitio: el frente quedaba con el inventario
-                                bloqueado (409) sin pista de qué modelo lo causaba. */}
-                            {extractData && !isExtracting && extractData.status && (
-                                <div className="sfp-extraction-bar" title={extractData.status}
-                                    style={{ color: extractData.fallo ? '#b93535' : '#64744e' }}>
-                                    <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {extractData.fallo ? '⚠ ' : '✓ '}{extractData.status}
-                                    </span>
+                                <div className="sfp-progreso" role="progressbar" aria-valuenow={Math.round(extractData.progress || 0)}
+                                    aria-valuemin={0} aria-valuemax={100} aria-label={extractData.status || 'Extrayendo inventario'}>
+                                    <div style={{ width: `${Math.round(extractData.progress || 0)}%` }} />
                                 </div>
                             )}
 
@@ -403,6 +398,13 @@ const SourceFilesPanel = ({
                                             <span className="sfp-version-badge-detail">v{versionNum}</span>
                                         )}
                                     </div>
+
+                                    {extractData && !isExtracting && extractData.status && (
+                                        <div className="sfp-detail-row" title={extractData.status}>
+                                            <div className="detail-icon-wrap">{extractData.fallo ? '⚠' : '✓'}</div>
+                                            <span className="detail-text" style={{ color: extractData.fallo ? '#b93535' : '#64744e' }}>{extractData.status}</span>
+                                        </div>
+                                    )}
 
                                     {viewName && (
                                         <div className="sfp-detail-row">
@@ -522,7 +524,13 @@ const SourceFilesPanel = ({
     return (
         <div className="source-files-panel">
             <div className="sfp-header">
-                <h3>MODELOS</h3>
+                <h3>MODELOS {models.length > 0 && <span className="sfp-header-cuenta">{models.length}</span>}</h3>
+                {extractingCount > 0 && (
+                    <span className="sfp-header-extrayendo" title={`Extrayendo el inventario de ${extractingCount} modelo${extractingCount !== 1 ? 's' : ''}`}>
+                        <span className="sfp-check-spinner" /> {extractingCount}
+                    </span>
+                )}
+                <span className="sfp-spacer" />
                 <button className="sfp-import-btn" onClick={onImport}>
                     <PlusIcon /> <span style={{ marginLeft: 4 }}>Importar</span>
                 </button>
@@ -538,7 +546,7 @@ const SourceFilesPanel = ({
             )}
 
             {/* Barra de acciones globales: actualizar todos + estado de extracción */}
-            {(pendingCount > 0 || extractingCount > 0) && (
+            {pendingCount > 0 && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderBottom: '1px solid #e8e6dc', fontSize: 13 }}>
                     {pendingCount > 0 && (
                         <button
@@ -548,11 +556,6 @@ const SourceFilesPanel = ({
                         >
                             {updateAllBusy ? 'Actualizando…' : `Actualizar todos (${pendingCount})`}
                         </button>
-                    )}
-                    {extractingCount > 0 && (
-                        <span style={{ color: '#c2a878', display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span className="sfp-check-spinner" /> Extrayendo {extractingCount} modelo{extractingCount !== 1 ? 's' : ''}…
-                        </span>
                     )}
                 </div>
             )}

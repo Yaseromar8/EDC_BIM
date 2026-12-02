@@ -7,10 +7,12 @@
 // La especialidad es el SEXTO campo cuando son 2–3 letras. Lo que no la sigue (un DWG, otra nomenclatura) va a «Otros»:
 // nunca se adivina por palabras sueltas del nombre.
 //
-// Solo se agrupa a partir de MIN_PARA_AGRUPAR modelos y con al menos dos grupos: un frente de tres modelos se queda
-// como siempre. Sin React ni visor: pruebas/gruposDeModelos.prueba.mjs.
+// Se agrupa a partir de dos modelos (pedido del dueño, 2-dic-2026: «a partir de dos»), también si todos son de UNA
+// especialidad: diez RVT de estructuras son un grupo «ST · Estructuras (10)» plegable. Solo si todo cae en «Otros»
+// (nombres sin la nomenclatura de la obra) se queda la lista de siempre. Sin React ni visor:
+// pruebas/gruposDeModelos.prueba.mjs.
 
-export const MIN_PARA_AGRUPAR = 6;
+export const MIN_PARA_AGRUPAR = 2;
 export const OTROS = 'OTROS';
 
 // Nombres tal como los rotula la obra en ACC (carpetas 01.01_TP … 01.07_VT, columna «Descripción»). Los códigos que
@@ -59,9 +61,25 @@ export function agruparModelos(modelos, nombreDe = nombreDeModelo) {
         .map(([codigo, lista]) => ({ codigo, rotulo: rotuloDe(codigo), modelos: lista }));
 }
 
-/** ¿Merece la pena agrupar? */
+/** ¿Merece la pena agrupar? Desde dos modelos, salvo que todos sean «Otros». */
 export function debeAgrupar(grupos, total) {
-    return total >= MIN_PARA_AGRUPAR && (grupos || []).length >= 2;
+    const g = grupos || [];
+    return total >= MIN_PARA_AGRUPAR && g.length >= 1 && !(g.length === 1 && g[0].codigo === OTROS);
+}
+
+/**
+ * El nombre partido para recortarlo POR EL MEDIO (estilo Tandem, 2-dic-2026): `inicio` puede acortarse con «…», `final`
+ * se ve siempre. Con la nomenclatura de la obra el final es lo que distingue un modelo de otro («ST-100010»); si no,
+ * los últimos 12 caracteres.
+ */
+export function partesDelNombre(nombre) {
+    const limpio = sinExtension(nombre);
+    const campos = limpio.split('-');
+    if (campos.length >= 7 && /^[A-Z]{2,3}$/i.test(campos[5].trim())) {
+        return { inicio: campos.slice(0, 5).join('-') + '-', final: campos.slice(5).join('-') };
+    }
+    if (limpio.length <= 16) return { inicio: '', final: limpio };
+    return { inicio: limpio.slice(0, -12), final: limpio.slice(-12) };
 }
 
 const normal = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();

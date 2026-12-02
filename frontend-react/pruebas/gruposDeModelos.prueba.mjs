@@ -1,6 +1,6 @@
 // Banco de lib/gruposDeModelos.js y de alternarVarios (docs/visor/84).
 //   node frontend-react/pruebas/gruposDeModelos.prueba.mjs
-import { especialidadDe, rotuloDe, agruparModelos, debeAgrupar, filtrarModelos, leerAbiertos, guardarAbiertos, OTROS }
+import { especialidadDe, rotuloDe, agruparModelos, debeAgrupar, filtrarModelos, leerAbiertos, guardarAbiertos, OTROS, partesDelNombre }
     from '../src/lib/gruposDeModelos.js';
 import { alternarVarios } from '../src/lib/conjuntosDeModelos.js';
 
@@ -39,9 +39,11 @@ caso('dentro del grupo, el orden del frente', g.find(x => x.codigo === 'ST').mod
 caso('ningún modelo se pierde ni se repite', g.reduce((n, x) => n + x.modelos.length, 0) === modelos.length);
 caso('sin modelos: sin grupos', agruparModelos([]).length === 0 && agruparModelos(null).length === 0);
 
-caso('pocos modelos: lista de siempre', !debeAgrupar(agruparModelos(modelos.slice(0, 5)), 5));
+caso('un solo modelo: lista de siempre', !debeAgrupar(agruparModelos(modelos.slice(0, 1)), 1));
+caso('dos modelos de dos especialidades: agrupa', debeAgrupar(agruparModelos(modelos.slice(0, 2)), 2));
 caso('muchos y varias especialidades: agrupa', debeAgrupar(g, modelos.length));
-caso('muchos pero todos de una: lista', !debeAgrupar(agruparModelos([2, 5, 7, 8, 9, 10].map(i => m(i, `1-2-3-4-5-ST-${i}.rvt`))), 6));
+caso('diez de una sola especialidad: un grupo (ST · Estructuras)', debeAgrupar(agruparModelos([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(i => m(i, `100017-CNSG001-131-ZZ-MD-ST-1000${i}0.rvt`))), 10));
+caso('todos sin la nomenclatura de la obra: lista de siempre', !debeAgrupar(agruparModelos([m(1, 'A.dwg'), m(2, 'B.dwg'), m(3, 'C.nwc')]), 3));
 
 caso('buscar sin tildes ni mayúsculas', filtrarModelos([{ label: 'Topografía General' }], 'TOPOGRAFIA').length === 1);
 caso('buscar por parte del código', filtrarModelos(modelos, 'st-1000').map(x => x.id).join() === '2,5');
@@ -63,6 +65,18 @@ caso('sin nada guardado: todos cerrados', leerAbiertos('F1', mem).size === 0);
 guardarAbiertos('F1', new Set(['ST', 'AR']), mem);
 caso('se recuerdan por frente', ids(leerAbiertos('F1', mem)) === 'AR,ST' && leerAbiertos('F2', mem).size === 0);
 caso('almacén roto: cerrados, sin romper', leerAbiertos('F1', { getItem: () => '{roto' }).size === 0);
+
+// Nombre recortado por el medio: lo que distingue un modelo de otro se ve siempre.
+{
+    const p = partesDelNombre('100017-CNSG001-131-ZZ-MD-ST-100010.rvt');
+    caso('nomenclatura de la obra: el final es especialidad-número', p.inicio === '100017-CNSG001-131-ZZ-MD-' && p.final === 'ST-100010');
+    caso('con sufijo y @ también', partesDelNombre('500125-CSSP001-780-XX-DR-HD-011264@011268-ENCOFRADOS').final === 'HD-011264@011268-ENCOFRADOS');
+    caso('nombre corto: entero en el final', partesDelNombre('SOLIDO.dwg').inicio === '' && partesDelNombre('SOLIDO.dwg').final === 'SOLIDO');
+    const largo = partesDelNombre('PASTEADO_GENERAL_DEL_CANAL.shared.dwg');
+    caso('otro nombre largo: los últimos 12 siempre', largo.final === 'L_DEL_CANAL'.padStart(12, 'A').slice(-12) || largo.final.length === 12);
+    caso('inicio + final = el nombre sin extensión', ['100017-CNSG001-131-ZZ-MD-ST-100010.rvt', 'PASTEADO_GENERAL_DEL_CANAL.dwg']
+        .every(n => { const q = partesDelNombre(n); return q.inicio + q.final === n.replace(/\.[a-z0-9]+$/i, ''); }));
+}
 
 console.log(`${ok}/${ok + mal}`);
 process.exit(mal ? 1 : 0);

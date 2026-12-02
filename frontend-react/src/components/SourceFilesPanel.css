@@ -519,3 +519,20 @@
 .sfp-grupo-acciones:has(.eye.off) { opacity: 1; }
 .sfp-grupo-modelos { padding-left: 16px; }
 .sfp-grupo-modelos .sfp-item { border-bottom: none; }
+
+/* ESTILO TANDEM (2-dic-2026): una línea por modelo, nombre recortado POR EL MEDIO, ★ 👁 ⋯ siempre a la vista y nada
+   de texto debajo de cada fila (progreso = línea fina; resultado = detalle; fallo = ⚠). */
+.sfp-header h3 { display: flex; align-items: baseline; gap: 6px; }
+.sfp-header-cuenta { font-size: 12px; font-weight: 400; color: #72706b; letter-spacing: 0; }
+.sfp-header-extrayendo { display: inline-flex; align-items: center; gap: 4px; margin-left: 10px; font-size: 12px; color: #72706b; }
+.sfp-item-row { min-height: 32px; padding: 4px 10px; }
+.sfp-label-text.sfp-nombre { display: flex; min-width: 0; font-size: 13px; }
+.sfp-nombre-inicio { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #72706b; font-weight: 400; }
+.sfp-nombre-final { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sfp-estado-fallo { color: #b93535; font-size: 12px; flex: none; }
+.sfp-estado-pct { font-size: 12px; color: #72706b; margin-right: 6px; flex: none; }
+.sfp-progreso { height: 2px; margin: 0 10px 2px 38px; background: rgba(20, 20, 19, 0.08); overflow: hidden; }
+.sfp-progreso > div { height: 100%; background: #507294; transition: width 0.3s ease; }
+.sfp-actions { opacity: 1; }
+.sfp-item-row .sfp-action-btn { color: #9a988f; }
+.sfp-item-row:hover .sfp-action-btn { color: #72706b; }
