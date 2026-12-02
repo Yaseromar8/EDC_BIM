@@ -379,9 +379,10 @@ def _construir_cuerpo(scopes, include_props, excluir=None):
     return _gzip_de_filas(filas)
 
 
-def _gzip_de_filas(filas):
+def _gzip_de_filas(filas, transformar=None):
     """La lista JSON comprimida, una fila por línea (el formato de `_construir_cuerpo`), con la capa «plata»
-    aplicada. `filas(repo)` da las filas leídas de la base; la conexión sigue abierta mientras se recorren."""
+    aplicada. `filas(repo)` da las filas leídas de la base; la conexión sigue abierta mientras se recorren.
+    `transformar(fila)`, si se da, va DESPUÉS de la capa plata (la pieza estrecha, docs/rendimiento/21)."""
     from inventario_derivado import derivar_fila   # capa «plata»: lo interpretado, al servir (bronce intacto)
     salto = bytes([10])
     salida = io.BytesIO()
@@ -393,6 +394,8 @@ def _gzip_de_filas(filas):
             for row in filas(repo):
                 if derivar_fila(row) is None:
                     continue                       # un eje MEP de Navisworks: no es una pieza (inventario_derivado)
+                if transformar is not None:
+                    row = transformar(row)
                 if not primera:
                     comprimido.write(b",")
                 comprimido.write(json.dumps(row, ensure_ascii=False, separators=(",", ":"),
@@ -685,11 +688,66 @@ def _construir_pieza(scope, linaje, activa):
     return _gzip_de_filas(lambda repo: repo.iter_inventory(scope, allowed_scopes=[scope], source_urn=activa))
 
 
+# ── PASO 3 · VISTAS DE UNA PIEZA (2-dic-2026, docs/rendimiento/21, inventario_columnas.py) ─────────────────────────
+# Por la MISMA petición de pieza (`?linaje=&huella=`), con `&vista=`:
+#   base                         las filas con solo las propiedades de base (las que el visor lee al abrir);
+#   catalogo                     todas las columnas del modelo, con cuántas piezas tienen dato y si son número;
+#   columnas&claves=["G::N",…]   esas columnas por pieza: una línea `[external_id, v1, …]` por pieza con algún dato.
+# Las tres salen de las MISMAS filas que la pieza completa, con la capa plata aplicada antes; misma huella, mismas
+# guardias. Sin `vista`, la pieza de siempre.
+VISTAS_DE_PIEZA = ("base", "catalogo", "columnas")
+
+
+def _filas_servidas(repo, scope, activa):
+    from inventario_derivado import derivar_fila
+    for row in repo.iter_inventory(scope, allowed_scopes=[scope], source_urn=activa):
+        if derivar_fila(row) is not None:
+            yield row
+
+
+def _construir_vista(scope, linaje, activa, vista, claves=None):
+    import inventario_columnas as ic
+    version, del_linaje = source_identity(activa)
+    if (version, del_linaje) != (activa, linaje):
+        raise IdentityError("INVENTORY_PER_MODEL_UNAVAILABLE")
+    if vista == "base":
+        return _gzip_de_filas(lambda repo: repo.iter_inventory(scope, allowed_scopes=[scope], source_urn=activa),
+                              transformar=ic.estrechar)
+    salto = bytes([10])
+    salida = io.BytesIO()
+    with gzip.GzipFile(fileobj=salida, mode="wb", compresslevel=_GZIP_NIVEL, mtime=0) as comprimido:
+        with get_db_connection() as conn:
+            repo = InventoryIdentityRepository(conn)
+            if vista == "catalogo":
+                catalogo = ic.Catalogo()
+                for row in _filas_servidas(repo, scope, activa):
+                    catalogo.anadir(row)
+                comprimido.write(json.dumps(catalogo.resultado(), ensure_ascii=False,
+                                            separators=(",", ":")).encode("utf-8"))
+            else:
+                comprimido.write(json.dumps({"claves": claves}, ensure_ascii=False).encode("utf-8") + salto)
+                for row in _filas_servidas(repo, scope, activa):
+                    linea = ic.valores_de(row, claves)
+                    if linea is not None:
+                        comprimido.write(json.dumps(linea, ensure_ascii=False, separators=(",", ":"),
+                                                    default=str).encode("utf-8") + salto)
+    return salida.getvalue()
+
+
 def inventory_piece_request(*, forced_scope=None):
     try:
         linaje, huella = request.args.get("linaje"), request.args.get("huella")
         if not linaje or not huella:
             raise IdentityError("INVALID_PIECE")
+        vista, claves = request.args.get("vista") or None, None
+        if vista is not None and vista not in VISTAS_DE_PIEZA:
+            raise IdentityError("INVALID_PIECE")
+        if vista == "columnas":
+            import inventario_columnas as ic
+            try:
+                claves = ic.leer_claves(request.args.get("claves"))
+            except ValueError:
+                raise IdentityError("INVALID_PIECE")
         with get_db_connection() as conn:
             scopes = _read_scopes(conn, forced_scope)
             if len(scopes) != 1:
@@ -702,11 +760,17 @@ def inventory_piece_request(*, forced_scope=None):
             pieza = next((p for p in _piezas(conn, scope, excluir) if p["linaje"] == linaje), None)
             if pieza is None or pieza["huella"] != huella:
                 raise IdentityError("INVENTORY_PIECE_STALE")
-        etiqueta = '"' + huella + '"'
+        sufijo = ""
+        if vista is not None:
+            import inventario_columnas as ic
+            sufijo = ".%s.v%d" % (vista, ic.VERSION_COLUMNAS)
+            if claves:
+                sufijo += "." + hashlib.sha256(json.dumps(claves).encode()).hexdigest()[:16]
+        etiqueta = '"' + huella + sufijo + '"'
         if etiqueta in [e.strip() for e in (request.headers.get("If-None-Match") or "").split(",")]:
             response = Response(status=304)
         else:
-            ranura = ("pieza", scope, linaje)
+            ranura = ("pieza", scope, linaje) if vista is None else ("pieza", scope, linaje, etiqueta)
             cuerpo = _cache_get(ranura, huella)
             origen = "hit"
             if cuerpo is None:
@@ -715,7 +779,8 @@ def inventory_piece_request(*, forced_scope=None):
                 with cerrojo:
                     cuerpo = _cache_get(ranura, huella)
                     if cuerpo is None:
-                        cuerpo = _construir_pieza(scope, linaje, pieza["source_urn"])
+                        cuerpo = (_construir_pieza(scope, linaje, pieza["source_urn"]) if vista is None
+                                  else _construir_vista(scope, linaje, pieza["source_urn"], vista, claves))
                         _cache_put(ranura, huella, cuerpo)
                         origen = "miss"
             # El cuerpo va COMPRIMIDO como contenido (no como Content-Encoding): el visor lo guarda tal cual en su
