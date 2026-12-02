@@ -27,6 +27,12 @@ export function crearSeleccionVisible(viewer) {
     const asegurarEscena = () => {
         if (material) return true;
         if (!viewer?.impl?.createOverlayScene || !window.THREE) return false;
+        // CON WEBGPU NO (2-dic-2026). Medido en local con `?graficos=webgpu`: dibujar en la capa la GEOMETRÍA DEL
+        // MODELO (`getRenderProxy(...).geometry`) rompe el dibujo de WebGPU dentro de LMV («Script error.») y el 3D
+        // se queda congelado: la cámara cambia de sitio pero no sale ni un fotograma más (14 antes del clic, 0
+        // después). Con esta capa bloqueada, el mismo clic no da error y sigue dibujando. Con WebGPU la pieza queda
+        // seleccionada en azul, como un clic en el 3D, pero sin verse a través de lo que la tape.
+        if (viewer.impl._useWebGPU) return false;
         material = new window.THREE.MeshBasicMaterial({
             color: COLOR, transparent: true, opacity: OPACIDAD, depthTest: false, depthWrite: false,
         });

@@ -75,6 +75,21 @@ const mallas = v => v.escenas.get('alephia-seleccion-visible')?.mallas || [];
     sv.dispose();
 }
 
+// 2b · Con WebGPU no se dibuja la capa (2-dic-2026): la geometría del modelo en una capa congelaba el 3D.
+{
+    const v = crearVisor();
+    v.impl._useWebGPU = true;
+    const m = crearModelo({ 17: [1, 2] });
+    [1, 2].forEach(f => m.geometria.set(f, `g${f}`));
+    const sv = crearSeleccionVisible(v);
+    v.seleccionar([[m, [17]]]);
+    sv.mostrarSeleccion();
+    await esperar(300);
+    caso('con WebGPU: ni escena ni mallas superpuestas', !v.escenas.has('alephia-seleccion-visible') && mallas(v).length === 0);
+    caso('...y la selección del visor sigue intacta', v.getAggregateSelection()[0]?.selection.join() === '17');
+    sv.dispose();
+}
+
 // 3 · Se quita al cambiar la selección, al vaciarla o al descargar el modelo.
 {
     const v = crearVisor();
