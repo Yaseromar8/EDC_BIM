@@ -1,7 +1,7 @@
 import { INVENTORY_IDENTITY_FORMAT, INVENTORY_INTERNAL_KEYS, withInventoryIdentity, requireInventoryResponse, markInventoryRevision } from './lib/inventoryIdentity';
 import { inventarioDeRespuesta } from './lib/inventarioPorFilas';
 import { pendientesDeVersion, textoDePendientes } from './lib/inventarioPendiente.js';
-import { cargarInventarioPorModelo, PiezaCaducada, olvidarInventarioLocal } from './lib/inventarioPorModelo.js';
+import { cargarInventarioPorModelo, PiezaCaducada, olvidarInventarioLocal, inventarioEstrechoActivo, clavesDeVistaV2, lectorConColumnas } from './lib/inventarioPorModelo.js';
 import { useConjuntosDeModelos } from './lib/useConjuntosDeModelos.js';
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { urlInventario, enlaceCompartido } from './utils/enlaceCompartido';
@@ -624,6 +624,7 @@ async function inventarioPorModeloDelFrente(obraId, alAvanzar, soloLinajes = nul
   const cargar = () => cargarInventarioPorModelo({
     base: BACKEND_URL, obraId, pedir: apiFetch, normalizeRevitCategory, alAvanzar, soloLinajes, previo,
     cajas: typeof caches !== 'undefined' ? caches : null,
+    estrecho: inventarioEstrechoActivo(obraId),   // paso 3 (docs/rendimiento/21), detrás de su interruptor
   });
   try {
     return await cargar();
@@ -1504,14 +1505,19 @@ function App() {
     }
   }, []);
 
-  const entornoDeRestauracion = useCallback((detalle) => ({
+  const entornoDeRestauracion = useCallback((detalle) => {
+    // Inventario estrecho (docs/rendimiento/21, E3): las columnas que usa la vista se piden antes de que el
+    // restaurador compruebe sus filtros; mientras llegan, el inventario «aún no está» y el restaurador espera.
+    const inventarioFresco = lectorConColumnas(() => window.postgresInventory || null, clavesDeVistaV2(detalle?.state),
+      () => window.dispatchEvent(new CustomEvent('inventory-ready', { detail: { filas: window.postgresInventory, obra: window.postgresInventoryUrn } })));
+    return {
     ventana: window,
     visor: window.NOP_VIEWER,
     modelConfig: modelsRef.current || [],
-    inventario: window.postgresInventory || null,
+    inventario: inventarioFresco(),
     // Y cómo volver a mirarlo: el de arriba es la foto del instante en que se
     // armó el entorno, y E5 puede llegar después de que termine la descarga.
-    inventarioFresco: () => window.postgresInventory || null,
+    inventarioFresco,
     rosettaPorUrn: window.rosettaToExtId || {},
     puentesIfc: window.rosettaToDbId || {},
     viewId: detalle.id,
@@ -1546,7 +1552,8 @@ function App() {
       columnasParaElGrid(todas);
       return { columnasPerdidas: perdidas };
     },
-  }), []);
+    };
+  }, []);
 
   useEffect(() => {
     const alEstarListo = () => setVisorListo(true);

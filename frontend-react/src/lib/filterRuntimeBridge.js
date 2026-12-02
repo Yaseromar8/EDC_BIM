@@ -2,7 +2,7 @@ import { createFilterController } from './filtersCore.js';
 import { createFilterVisualDriver } from './filterVisualDriver.js';
 import { inventoryRevision } from './inventoryIdentity.js';
 import { crearFotoDeRosetta } from './fotoDeRosetta.js';
-import { tramosDelInventario } from './inventarioPorModelo.js';
+import { tramosDelInventario, columnasQueFaltan, asegurarColumnas } from './inventarioPorModelo.js';
 
 export function mountFiltersRuntime({ host, viewer, getIntent, models, ready }) {
     let controller, snapshotRows, sourceRows, sourceRevision, disposed=false;
@@ -18,7 +18,25 @@ export function mountFiltersRuntime({ host, viewer, getIntent, models, ready }) 
             if(kind==='visibility' || !owner) controller?.request({}, {force:true});
             else { controller?.request({}, {force:true}); progress({revision:controller?.getResult()?.revision,phase:'paused',owner}); }
         }});
+    // INVENTARIO ESTRECHO (2-dic-2026, docs/rendimiento/21): si filtrar o colorear necesita una columna que aún no está
+    // en las filas, se pide y mientras tanto la foto va sin filas (Filtros: «actualizando»); al llegar, se recalcula.
+    // Una columna que no se pudo bajar no se vuelve a pedir en bucle: se calcula sin ella.
+    let columnasEnCamino=null;
+    const columnasFallidas=new Set();
+    const clavesDeLaIntencion=state=>[...new Set([...(state.filterProperties || []),
+        ...Object.keys(state.filterSelections || {})].filter(k=>typeof k==='string' && !columnasFallidas.has(k)))];
+    const pedirColumnas=claves=>{
+        if(columnasEnCamino) return;
+        columnasEnCamino=asegurarColumnas(host.postgresInventory,claves)
+            .catch(error=>{ for(const k of claves) columnasFallidas.add(k);
+                console.warn('[Filtros] No se pudo bajar una columna; se calcula sin ella:',error); })
+            .finally(()=>{ columnasEnCamino=null; if(!disposed) controller?.request({}, {force:true}); });
+    };
     const snapshot=state=>{
+        const faltan=columnasQueFaltan(host.postgresInventory,clavesDeLaIntencion(state));
+        if(faltan.length) { pedirColumnas(faltan); return { scopeId:host.postgresInventoryUrn, rows:null,
+            datasetRevision:inventoryRevision(), tramos:null, rosetta:{},
+            models:(state.models || []).map(m=>({modelUrn:m.urn,ready:ready(m.urn)})) }; }
         const revision=inventoryRevision();
         if(sourceRows!==host.postgresInventory || sourceRevision!==revision) {
             sourceRows=host.postgresInventory;sourceRevision=revision;

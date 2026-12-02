@@ -17,6 +17,8 @@
 // devuelve null y quien llama usa la lectura del frente entero de siempre.
 import { crearNormalizador } from './inventoryNormalizers.js';
 import { leerInventarioPorFilas } from './inventarioPorFilas.js';
+import { catalogoDelModelo, clavesAPedir, lotesDeClavesCrudas, escribirColumnas, leerLineas } from './columnasADemanda.js';
+import { markInventoryRevision, declararClavesEscritasEnSitio } from './inventoryIdentity.js';
 
 export const CACHE_DE_PIEZAS = 'alephia-inventario-piezas-v1';
 
@@ -49,9 +51,17 @@ export function urlDeLista(base, obraId) {
     return `${base}/api/inventory?${frente}modelos=1`;
 }
 
-export function urlDePieza(base, pieza) {
-    return `${base}/api/inventory?model_urn=${enc(pieza.scope_id)}&linaje=${enc(pieza.linaje)}&huella=${enc(pieza.huella)}`;
+export function urlDePieza(base, pieza, vista = null, claves = null) {
+    // Paso 3 (docs/rendimiento/21): `vista=base|catalogo|columnas` es la MISMA pieza en otra forma, con su propia
+    // dirección y por tanto su propia entrada en la caché (la huella va en todas: una versión nueva las renueva).
+    const extra = vista ? `&vista=${enc(vista)}` + (claves ? `&claves=${enc(JSON.stringify(claves))}` : '') : '';
+    return `${base}/api/inventory?model_urn=${enc(pieza.scope_id)}&linaje=${enc(pieza.linaje)}&huella=${enc(pieza.huella)}${extra}`;
 }
+
+// INVENTARIO ESTRECHO (2-dic-2026, docs/rendimiento/21, paso 3 · E2). Por inventario devuelto, lo necesario para pedir
+// columnas después (lib/columnasADemanda.js): por modelo su pieza, su tramo de filas, su catálogo y lo ya cargado.
+const ESTRECHOS = new WeakMap();   // mappedData -> { base, pedir, caja, bloques: [{ pieza, desde, hasta, catalogo, cargadas }] }
+export const estrechoDelInventario = filas => (filas && ESTRECHOS.get(filas)) || null;
 
 /** La lista del servidor, validada. null si no es una lista de modelos utilizable. */
 export function listaValida(datos) {
@@ -74,7 +84,7 @@ async function abrirCaja(cajas) {
  *   soloLinajes            -> opcional: Set de linajes; solo esos modelos (los CARGADOS en el visor, docs/visor/78)
  */
 export async function cargarInventarioPorModelo({ base, obraId, pedir, cajas, normalizeRevitCategory, alAvanzar,
-                                                  soloLinajes = null, previo = null }) {
+                                                  soloLinajes = null, previo = null, estrecho = false }) {
     if (typeof DecompressionStream === 'undefined') return null;
     let respuesta;
     try {
@@ -92,8 +102,8 @@ export async function cargarInventarioPorModelo({ base, obraId, pedir, cajas, no
     const guardados = [];
     let desdeCache = 0;
 
-    const obtener = async pieza => {
-        const url = urlDePieza(base, pieza);
+    const obtener = async (pieza, vista = estrecho ? 'base' : null) => {
+        const url = urlDePieza(base, pieza, vista);
         if (caja) {
             const guardada = await caja.match(url, { ignoreVary: true }).catch(() => null);
             if (guardada) return { respuesta: guardada, desdeCache: true };
@@ -131,7 +141,15 @@ export async function cargarInventarioPorModelo({ base, obraId, pedir, cajas, no
         const { vacio } = await leerInventarioPorFilas(filas, normalizador.fila);
         if (vacio) throw new Error(`El inventario de ${m.nombre || m.linaje} llegó vacío.`);
         const { mappedData, schemaMap } = normalizador.fin();
-        bloques.push({ clave, linaje: m.linaje, filas: mappedData, schemaMap });
+        let estrechez = null;
+        if (estrecho) {
+            const cat = await obtener(m, 'catalogo');
+            const texto = await new Response(cat.respuesta.body.pipeThrough(new DecompressionStream('gzip'))).text();
+            const catalogo = catalogoDelModelo(JSON.parse(texto));
+            estrechez = { pieza: m, catalogo,
+                          cargadas: new Set([...catalogo.values()].filter(c => c.base).map(c => c.clave)) };
+        }
+        bloques.push({ clave, linaje: m.linaje, filas: mappedData, schemaMap, estrechez });
         if (actual.desdeCache) desdeCache += 1;
         alAvanzar?.({ hecho: i + 1, total: modelos.length, nombre: m.nombre, desdeCache: actual.desdeCache });
     }
@@ -140,18 +158,145 @@ export async function cargarInventarioPorModelo({ base, obraId, pedir, cajas, no
 
     // Unir: filas en el orden de la lista; esquema por primera aparición (cada entrada copiada: quien la retoque no
     // toca la de otra carga).
-    const mappedData = [], schemaMap = {}, tramos = [], recordados = new Map();
+    const mappedData = [], schemaMap = {}, tramos = [], recordados = new Map(), estrechos = [];
     for (const b of bloques) {
         const desde = mappedData.length;
         for (const f of b.filas) mappedData.push(f);
         if (b.filas.length) tramos.push({ clave: b.clave, linaje: b.linaje, desde, hasta: mappedData.length });
         for (const k in b.schemaMap) if (!schemaMap[k]) schemaMap[k] = { ...b.schemaMap[k] };
-        recordados.set(b.clave, { filas: b.filas, schemaMap: b.schemaMap });
+        recordados.set(b.clave, { filas: b.filas, schemaMap: b.schemaMap, estrechez: b.estrechez || null });
+        if (b.estrechez) estrechos.push({ ...b.estrechez, desde, hasta: mappedData.length });
+    }
+    // Las columnas que no vinieron siguen en el esquema (las listas de Filtros, Planilla y Tablero las ofrecen): se
+    // piden al elegirlas. Detrás de las de base, en el orden del catálogo.
+    for (const e of estrechos) for (const c of e.catalogo.values()) {
+        if (!schemaMap[c.clave]) schemaMap[c.clave] = { id: c.clave, name: c.nombre, category: c.grupo, group: 'text',
+                                                       path: c.grupo + ' ▸ ' + c.nombre };
     }
     TRAMOS.set(mappedData, tramos);
     BLOQUES.set(mappedData, recordados);
+    if (estrechos.length) ESTRECHOS.set(mappedData, { base, pedir, cajas, bloques: estrechos });
     return { mappedData, schemaMap, pendientes: Array.isArray(lista.pendientes) ? lista.pendientes : [],
              modelos: modelos.length, desdeCache };
+}
+
+// EL INTERRUPTOR (docs/rendimiento/21 §4: hasta que el dueño lo apruebe, el inventario de siempre). Se enciende para
+// un frente con `localStorage['alephia.inventarioEstrecho'] = '["<frente>"]'` (o `"todos"`), o para una visita con
+// `?estrecho=1` en la dirección (`?estrecho=0` lo apaga aunque esté guardado).
+export const CLAVE_INTERRUPTOR_ESTRECHO = 'alephia.inventarioEstrecho';
+export function inventarioEstrechoActivo(obraId, almacen = globalThis.localStorage, busqueda = globalThis.location?.search) {
+    try {
+        const p = new URLSearchParams(busqueda || '');
+        if (p.get('estrecho') === '1') return true;
+        if (p.get('estrecho') === '0') return false;
+    } catch { /* sin dirección */ }
+    try {
+        const v = JSON.parse(almacen?.getItem(CLAVE_INTERRUPTOR_ESTRECHO) || 'null');
+        return v === 'todos' || (Array.isArray(v) && v.includes(obraId));
+    } catch { return false; }
+}
+
+/**
+ * Las columnas del catálogo que aún NO están en las filas, sumadas por modelos: Map(clave -> { clave, grupo, nombre, n,
+ * numericos, ejemplos }). Vacío si el inventario no es estrecho. Para las listas de columnas (Planilla, Tablero).
+ */
+export function columnasSinBajar(filas) {
+    const e = estrechoDelInventario(filas);
+    const salida = new Map();
+    if (!e) return salida;
+    for (const b of e.bloques) for (const c of b.catalogo.values()) {
+        if (b.cargadas.has(c.clave)) continue;
+        const ya = salida.get(c.clave);
+        if (ya) { ya.n += c.n; ya.numericos += c.numericos; for (const x of c.ejemplos) if (ya.ejemplos.length < 5 && !ya.ejemplos.includes(x)) ya.ejemplos.push(x); }
+        else salida.set(c.clave, { clave: c.clave, grupo: c.grupo, nombre: c.nombre, n: c.n, numericos: c.numericos, ejemplos: [...c.ejemplos] });
+    }
+    // Una clave cargada en un modelo y no en otro: se ofrece igual (al elegirla se pide donde falte).
+    return salida;
+}
+
+/**
+ * Las columnas que usa una vista guardada v2 (filtros, colores, columnas, agrupación y totales de la Planilla), para
+ * pedirlas ANTES de que el restaurador las compruebe (docs/rendimiento/21, E3).
+ */
+export function clavesDeVistaV2(estado) {
+    const f = estado?.filters || {}, inv = estado?.inventory || {};
+    const claves = [...(Array.isArray(f.properties) ? f.properties : []), ...Object.keys(f.selections || {}),
+                    ...Object.keys(f.colors || {}), ...Object.keys(f.valueColors || {}),
+                    // columnas: `{ mode: 'custom', keys }` (inventoryConfig) o, en documentos viejos, la lista
+                    ...(Array.isArray(inv.columns) ? inv.columns : Array.isArray(inv.columns?.keys) ? inv.columns.keys : []),
+                    ...(Array.isArray(inv.totals) ? inv.totals : []),
+                    inv.groupBy];
+    return [...new Set(claves.filter(k => typeof k === 'string' && k.includes('::')))];
+}
+
+/**
+ * Un lector del inventario para el restaurador de vistas: mientras falten columnas que la vista usa, dice «todavía no»
+ * (null), las pide una sola vez y, al llegar, `avisar()` (el restaurador espera `inventory-ready`). Con el inventario
+ * completo, o con todo ya bajado, devuelve las filas como siempre.
+ */
+export function lectorConColumnas(leer, claves, avisar) {
+    let pedido = null;
+    return () => {
+        const filas = leer();
+        if (!Array.isArray(filas)) return filas ?? null;
+        if (!columnasQueFaltan(filas, claves).length) return filas;
+        if (!pedido) pedido = asegurarColumnas(filas, claves).catch(() => 0).finally(() => avisar?.());
+        return null;
+    };
+}
+
+/** Las claves pedidas que algún modelo tiene y aún no están en las filas (vacío: ya están, o no es estrecho). */
+export function columnasQueFaltan(filas, claves) {
+    const e = estrechoDelInventario(filas);
+    if (!e || !Array.isArray(claves) || !claves.length) return [];
+    const faltan = new Set();
+    for (const b of e.bloques) for (const k of claves) if (b.catalogo.has(k) && !b.cargadas.has(k)) faltan.add(k);
+    return [...faltan];
+}
+
+/**
+ * Que estas columnas (claves `Grupo::Nombre`) estén en las filas de un inventario ESTRECHO: pide al servidor solo las
+ * que faltan, modelo a modelo, las escribe en las filas (lib/columnasADemanda.js) y sube la revisión del inventario.
+ * Devuelve cuántas filas se tocaron (0 si ya estaban todas, si el inventario no es estrecho o si nadie las tiene).
+ * Las peticiones de un mismo inventario van de una en una: dos pantallas que piden lo mismo no lo bajan dos veces.
+ */
+export function asegurarColumnas(filas, claves) {
+    const e = estrechoDelInventario(filas);
+    if (!e || !Array.isArray(claves) || !claves.length) return Promise.resolve(0);
+    const trabajo = (e.cola || Promise.resolve()).catch(() => {}).then(() => pedirColumnas(e, filas, claves));
+    e.cola = trabajo;
+    return trabajo;
+}
+
+async function pedirColumnas(e, filas, claves) {
+    const caja = await abrirCaja(e.cajas);
+    let tocadas = 0;
+    const escritas = new Set();
+    for (const b of e.bloques) {
+        const pedir = clavesAPedir(b.catalogo, b.cargadas, claves);
+        if (!pedir.length) continue;
+        const respuestas = [];
+        for (const lote of lotesDeClavesCrudas(b.catalogo, pedir)) {
+            const url = urlDePieza(e.base, b.pieza, 'columnas', lote);
+            let r = caja ? await caja.match(url, { ignoreVary: true }).catch(() => null) : null;
+            if (!r) {
+                r = await e.pedir(url, { cache: 'no-store', timeoutMs: 600000 });
+                if (r.status === 409) throw new PiezaCaducada(b.pieza.nombre || b.pieza.linaje);
+                if (!r.ok) throw new Error(`No se pudo cargar una columna de ${b.pieza.nombre || b.pieza.linaje} (HTTP ${r.status}).`);
+                if (caja) await caja.put(url, r.clone()).catch(() => { /* caché llena: se bajará la próxima vez */ });
+            }
+            respuestas.push(await leerLineas(r));
+        }
+        tocadas += escribirColumnas(filas.slice(b.desde, b.hasta), b.catalogo, pedir, respuestas, b.cargadas);
+        for (const k of pedir) { const c = b.catalogo.get(k); escritas.add(c.clave); escritas.add(c.nombre); }
+    }
+    if (escritas.size) {
+        declararClavesEscritasEnSitio([...escritas]);   // el índice de Filtros las mira en las filas, no en su memoria
+        markInventoryRevision();
+        try { globalThis.dispatchEvent?.(new CustomEvent('inventario-columnas', { detail: { claves: [...escritas] } })); }
+        catch { /* sin window (banco) */ }
+    }
+    return tocadas;
 }
 
 /** Al cerrar sesión: el inventario guardado en este navegador se borra (un PC compartido no debe conservarlo). */

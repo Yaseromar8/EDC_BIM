@@ -84,6 +84,24 @@ export function discoverFields(rows) {
   return out;
 }
 
+// INVENTARIO ESTRECHO (docs/rendimiento/21): los campos del catálogo que aún no están en las filas, con sus cifras del
+// servidor (`columnasSinBajar`), en la misma forma que `discoverFields`. Se ofrecen igual; al usarlos se piden.
+export function camposSinBajar(sinBajar, total) {
+  const out = [];
+  for (const c of sinBajar.values()) {
+    if (!c.n || c.clave.startsWith('__') || HIDDEN_FIELDS.has(c.clave)) continue;
+    const numericPct = Math.round((c.numericos / c.n) * 100);
+    out.push({ key: c.clave, fillPct: total ? Math.round((c.n / total) * 100) : 0, numericPct,
+               isNumeric: numericPct >= 80, distinct: (c.ejemplos || []).length, sinBajar: true });
+  }
+  return out;
+}
+
+/** Los campos que usa un gráfico (agrupar, valor, ejes, filtro). */
+export function camposDeGrafico(c) {
+  return [c?.groupBy, c?.valueField, c?.xField, c?.yField, c?.filter?.field].filter(k => typeof k === 'string' && k);
+}
+
 // Valores distintos de un campo con su frecuencia (para el editor de filtros).
 export function distinctValues(rows, field, limit = 30) {
   const freq = new Map();

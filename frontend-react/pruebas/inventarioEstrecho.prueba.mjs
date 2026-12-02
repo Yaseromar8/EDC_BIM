@@ -1,0 +1,140 @@
+// Banco del inventario ESTRECHO de punta a punta (docs/rendimiento/21, paso 3 · E2): lib/inventarioPorModelo.js con
+// `estrecho: true` + `asegurarColumnas`, contra un servidor simulado con las vistas `base`, `catalogo` y `columnas`
+// en el formato de backend/inventario_columnas.py. JUEZ: la carga completa de siempre.
+//   node frontend-react/pruebas/inventarioEstrecho.prueba.mjs
+import zlib from 'node:zlib';
+import { cargarInventarioPorModelo, asegurarColumnas, estrechoDelInventario, columnasSinBajar, clavesDeVistaV2, lectorConColumnas }
+    from '../src/lib/inventarioPorModelo.js';
+import { inventoryRevision, clavesEscritasEnSitio } from '../src/lib/inventoryIdentity.js';
+import { ordenJsonb } from '../src/lib/columnasADemanda.js';
+
+let ok = 0, mal = 0;
+const caso = (nombre, cond) => { if (cond) ok++; else { mal++; console.error('FALLA:', nombre); } };
+
+const BASE = 'https://api.ejemplo';
+const FRENTE = 'F_HOSPITAL';
+const nrc = c => String(c).toUpperCase();
+const LA = 'urn:adsk.wipprod:dm.lineage:AAAA', LB = 'urn:adsk.wipprod:dm.lineage:BBBB';
+
+// Propiedades en el orden jsonb, como las da PostgreSQL.
+const jsonb = props => Object.fromEntries(Object.keys(props).sort(ordenJsonb)
+    .map(g => [g, Object.fromEntries(Object.keys(props[g]).sort(ordenJsonb).map(k => [k, props[g][k]]))]));
+const fila = (lin, ext, props) => ({ scope_id: FRENTE, source_lineage: lin, source_urn: 'V-' + lin, model_urn: 'V-' + lin,
+    external_id: ext, name: ext, properties: jsonb(props) });
+const filasA = Array.from({ length: 25 }, (_, i) => fila(LA, 'a' + String(i).padStart(2, '0'), {
+    __category__: { __category__: 'Walls' },
+    Datos: { '03_05_DSI_CodigoDePartida1': '01.0' + (i % 3), 'Marca': 'M' + i },
+    Cotas: { Volumen: `${i} m³`, Anchura: i % 4 ? '0.2 m' : '' },
+    Otros: { Volumen: i % 2 ? '' : 'x', Comentarios: i % 5 ? '' : 'revisar' },
+}));
+const filasB = Array.from({ length: 15 }, (_, i) => fila(LB, 'b' + String(i).padStart(2, '0'), {
+    'Tubería': { 'Diámetro': `${i}"`, 'Estado': 'Nuevo' }, Elemento: { 'Categoría': 'Tuberías' },
+}));
+const FILAS = { [LA]: filasA, [LB]: filasB };
+const esBase = (g, n) => ['__node__', '__category__', 'Live Edit'].includes(g) || /DSI_CodigoDePartida|^Volumen$|estado/i.test(n);
+
+const gz = texto => zlib.gzipSync(Buffer.from(texto));
+const lista = filas => '[\n' + filas.map((f, i) => (i ? ',' : '') + JSON.stringify(f)).join('\n') + '\n]';
+const estrechar = f => ({ ...f, properties: Object.fromEntries(Object.entries(f.properties)
+    .map(([g, d]) => [g, ['__node__', '__category__', 'Live Edit'].includes(g) ? d
+        : Object.fromEntries(Object.entries(d).filter(([n]) => esBase(g, n)))])
+    .filter(([, d]) => Object.keys(d).length)) });
+function catalogo(filas) {
+    const c = new Map();
+    for (const f of filas) for (const [g, d] of Object.entries(f.properties)) for (const [n, v] of Object.entries(d)) {
+        const e = c.get(g + '::' + n) || { clave: g + '::' + n, grupo: g, nombre: n, base: esBase(g, n), presentes: 0, n: 0, numericos: 0, ejemplos: [] };
+        e.presentes += 1; if (String(v).trim()) e.n += 1; c.set(e.clave, e);
+    }
+    return { version: 1, columnas: [...c.values()].sort((a, b) => a.clave < b.clave ? -1 : 1) };
+}
+function columnas(filas, claves) {
+    const lineas = [JSON.stringify({ claves })];
+    for (const f of filas) {
+        const p = {};
+        claves.forEach((k, j) => { const [g, n] = k.split('::'); if (f.properties[g] && n in f.properties[g]) p[j] = f.properties[g][n]; });
+        if (Object.keys(p).length) lineas.push(JSON.stringify([f.external_id, p]));
+    }
+    return lineas.join('\n') + '\n';
+}
+
+function servidor() {
+    const s = { pedidas: [] };
+    s.pedir = async url => {
+        s.pedidas.push(url);
+        const u = new URL(url);
+        if (u.searchParams.has('modelos'))
+            return Response.json({ modelos: [LA, LB].map(l => ({ scope_id: FRENTE, linaje: l, nombre: l === LA ? 'AR.rvt' : 'PL.rvt', huella: 'h' + l.slice(-1) })) });
+        const filas = FILAS[u.searchParams.get('linaje')];
+        const vista = u.searchParams.get('vista');
+        const cuerpo = vista === 'base' ? lista(filas.map(estrechar)) : vista === 'catalogo' ? JSON.stringify(catalogo(filas))
+            : vista === 'columnas' ? columnas(filas, JSON.parse(u.searchParams.get('claves'))) : lista(filas);
+        return new Response(gz(cuerpo), { headers: { 'Content-Type': 'application/gzip' } });
+    };
+    return s;
+}
+const cargar = (s, extra = {}) => cargarInventarioPorModelo({ base: BASE, obraId: FRENTE, pedir: s.pedir, cajas: null,
+    normalizeRevitCategory: nrc, ...extra });
+const igual = (a, b) => {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        const ka = Object.keys(a[i]).sort(), kb = Object.keys(b[i]).sort();
+        if (ka.length !== kb.length || ka.some((k, j) => k !== kb[j] || a[i][k] !== b[i][k])) return false;
+    }
+    return true;
+};
+
+const completo = await cargar(servidor());
+const s = servidor();
+const estrecho = await cargar(s, { estrecho: true });
+
+caso('las piezas se piden en su vista base, con su catálogo', s.pedidas.filter(u => /vista=base/.test(u)).length === 2
+    && s.pedidas.filter(u => /vista=catalogo/.test(u)).length === 2 && !s.pedidas.some(u => /linaje=/.test(u) && !/vista=/.test(u)));
+caso('mismas filas en el mismo orden', estrecho.mappedData.map(f => f.external_id).join() === completo.mappedData.map(f => f.external_id).join());
+caso('las de base ya están; las demás no', estrecho.mappedData[0]['Cotas::Volumen'] === '0 m³' && !('Datos::Marca' in estrecho.mappedData[0]));
+caso('el esquema ofrece TODAS las columnas, también las no bajadas', Object.keys(completo.schemaMap).every(k => k in estrecho.schemaMap));
+caso('aún no es igual al completo', !igual(estrecho.mappedData, completo.mappedData));
+
+const revisionAntes = inventoryRevision();
+const tocadas = await asegurarColumnas(estrecho.mappedData, ['Datos::Marca']);
+caso('pedir una columna la escribe en sus filas', tocadas === 25 && estrecho.mappedData[3]['Datos::Marca'] === 'M3' && estrecho.mappedData[3].Marca === 'M3');
+caso('sube la revisión y declara las claves escritas en sitio', inventoryRevision() > revisionAntes
+    && clavesEscritasEnSitio().has('Datos::Marca') && clavesEscritasEnSitio().has('Marca'));
+const antes = s.pedidas.length;
+caso('pedirla otra vez no pide nada', (await asegurarColumnas(estrecho.mappedData, ['Datos::Marca'])) === 0 && s.pedidas.length === antes);
+caso('lo que ningún modelo tiene no se pide', (await asegurarColumnas(estrecho.mappedData, ['Nada::X'])) === 0 && s.pedidas.length === antes);
+
+// Todas las que faltan: el resultado tiene que ser EL COMPLETO, también los nombres sueltos y los vacíos.
+const todas = Object.keys(completo.schemaMap);
+await Promise.all([asegurarColumnas(estrecho.mappedData, todas), asegurarColumnas(estrecho.mappedData, todas)]);
+caso('estrecho + todas las columnas = completo (claves, valores, sueltos, vacíos)', igual(estrecho.mappedData, completo.mappedData));
+caso('dos pantallas pidiendo lo mismo a la vez: no se baja dos veces',
+    s.pedidas.filter(u => /vista=columnas/.test(u)).length === new Set(s.pedidas.filter(u => /vista=columnas/.test(u))).size);
+caso('cada modelo pide solo lo suyo', s.pedidas.filter(u => /vista=columnas/.test(u) && /AAAA/.test(u)).every(u => !/Tuber/.test(decodeURIComponent(u))));
+caso('sin inventario estrecho no hace nada', (await asegurarColumnas(completo.mappedData, ['Datos::Marca'])) === 0
+    && estrechoDelInventario(completo.mappedData) === null);
+
+// ── E3 · Vistas guardadas: sus columnas se piden antes de que el restaurador compruebe los filtros ──────────────
+{
+    const s2 = servidor();
+    const r2 = await cargar(s2, { estrecho: true });
+    caso('columnas sin bajar: las del catálogo que no vinieron, sumadas por modelos',
+        columnasSinBajar(r2.mappedData).has('Datos::Marca') && !columnasSinBajar(r2.mappedData).has('Cotas::Volumen')
+        && columnasSinBajar(completo.mappedData).size === 0);
+    const vista = { filters: { properties: ['Standard::Revit Category', 'Datos::Marca'], selections: { 'Otros::Comentarios': ['revisar'] },
+                               colors: { 'Datos::Marca': true } },
+                    inventory: { columns: { mode: 'custom', keys: ['Name', 'Cotas::Anchura'] }, groupBy: 'Tubería::Diámetro', totals: [] } };
+    caso('las claves de una vista: filtros, selecciones, colores, columnas y agrupación',
+        JSON.stringify(clavesDeVistaV2(vista).sort()) === JSON.stringify(['Cotas::Anchura', 'Datos::Marca', 'Otros::Comentarios', 'Standard::Revit Category', 'Tubería::Diámetro'].sort()));
+    let avisos = 0;
+    const leer = lectorConColumnas(() => r2.mappedData, clavesDeVistaV2(vista), () => { avisos += 1; });
+    caso('mientras faltan columnas, el restaurador ve «todavía no»', leer() === null && leer() === null);
+    await new Promise(r => setTimeout(r, 50));
+    await asegurarColumnas(r2.mappedData, []);   // espera a la cola
+    caso('al llegar avisa una vez y entonces da las filas con las columnas', avisos === 1 && leer() === r2.mappedData
+        && r2.mappedData.some(f => f['Datos::Marca'] === 'M3') && r2.mappedData.some(f => f['Otros::Comentarios'] === 'revisar'));
+    caso('con el inventario completo, las filas al momento', lectorConColumnas(() => completo.mappedData, ['Datos::Marca'], () => {})() === completo.mappedData);
+    caso('sin inventario, null como siempre', lectorConColumnas(() => null, ['Datos::Marca'], () => {})() === null);
+}
+
+console.log(`${ok}/${ok + mal}`);
+process.exit(mal ? 1 : 0);

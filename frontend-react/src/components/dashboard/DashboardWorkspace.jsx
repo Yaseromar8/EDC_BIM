@@ -12,7 +12,16 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { apiFetch } from '../../utils/apiFetch';
-import { SOURCES, discoverFields, isolateInViewer, colorizeInViewer, clearViewerViz, resetEngineCaches } from './engine';
+import { SOURCES, discoverFields, camposSinBajar, camposDeGrafico, isolateInViewer, colorizeInViewer, clearViewerViz, resetEngineCaches } from './engine';
+import { columnasSinBajar, columnasQueFaltan, asegurarColumnas } from '../../lib/inventarioPorModelo';
+
+// Los campos del Tablero: los de las filas y, con el inventario estrecho, los del catálogo que aún no vinieron.
+const camposDelTablero = filas => {
+  const propios = discoverFields(filas);
+  const ya = new Set(propios.map(f => f.key));
+  const extra = camposSinBajar(columnasSinBajar(filas), (filas || []).length).filter(f => !ya.has(f.key));
+  return extra.length ? [...propios, ...extra].sort((a, b) => b.fillPct - a.fillPct || a.key.localeCompare(b.key)) : propios;
+};
 import ChartCard from './ChartCard';
 import ChartEditor from './ChartEditor';
 import VistaDePagina from './VistaDePagina';
@@ -242,11 +251,28 @@ export default function DashboardWorkspace({ project, backendUrl, onClose, proye
       const data = await SOURCES.inventory.getRows();
       if (stop) return;
       setRows(data);
-      setFields(discoverFields(data));
+      setFields(camposDelTablero(data));
       setHora(horaCorta());
     })();
     return () => { stop = true; };
   }, [project]);
+
+  // Inventario estrecho (docs/rendimiento/21): lo que usan los gráficos y aún no está en las filas se pide; al llegar,
+  // las mismas filas con más claves: se recalculan los gráficos y las cifras de los campos.
+  useEffect(() => {
+    if (!rows) return;
+    const faltan = columnasQueFaltan(rows, [...new Set(charts.flatMap(camposDeGrafico))]);
+    if (faltan.length) asegurarColumnas(rows, faltan).catch(err => console.warn('[Tablero] No se pudo bajar un campo:', err));
+  }, [rows, charts]);
+  useEffect(() => {
+    const llegaron = () => {
+      resetEngineCaches();
+      setRows(r => (r ? r.slice() : r));
+      setFields(camposDelTablero(window.postgresInventory || []));
+    };
+    window.addEventListener('inventario-columnas', llegaron);
+    return () => window.removeEventListener('inventario-columnas', llegaron);
+  }, []);
 
   // ── Cargar (o crear) el tablero del frente ────────────────────────────────
   useEffect(() => {

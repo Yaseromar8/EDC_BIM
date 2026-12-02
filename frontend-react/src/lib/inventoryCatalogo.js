@@ -73,6 +73,26 @@ export function catalogoDeCampos(filas, claves, propios = T.CAMPOS_PROPIOS) {
     return out;
 }
 
+/**
+ * La ficha de una columna que AÚN NO ESTÁ en las filas (inventario estrecho, docs/rendimiento/21): sale del catálogo del
+ * servidor (`{ clave, grupo, nombre, n, numericos, ejemplos }`, sumado por modelos) con la MISMA clasificación que
+ * `catalogoDeCampos`. El tipo y la unidad se leen de sus ejemplos (hasta 5 distintos por modelo); «distintos» no pasa de
+ * los ejemplos, que es lo que hace falta para decir «constante» (uno) o no (más de uno).
+ */
+export function fichaDelServidor(c, totalFilas, propios = T.CAMPOS_PROPIOS) {
+    const { grupo, nombre } = partesDeClave(c.clave);
+    const conDato = totalFilas ? Math.min(1, (c.n || 0) / totalFilas) : 0;
+    const ejemplos = [...new Set(c.ejemplos || [])];
+    const tipo = T.tipoDeColumna(ejemplos.map(e => ({ [c.clave]: e })), c.clave);
+    const clase = (grupo.startsWith('__') || nombre.startsWith('__')) ? 'interno'
+        : propios.includes(c.clave) ? 'propio'
+        : conDato < UMBRAL_RARO ? 'raro'
+            : ejemplos.length <= 1 ? 'constante' : 'util';
+    return { clave: c.clave, grupo: clase === 'propio' ? GRUPO_PROPIO : grupo, nombre,
+             unidad: tipo.tipo === 'numero' ? tipo.unidad : '', tipo: tipo.tipo,
+             conDato, distintos: ejemplos.length, clase, sinBajar: true };
+}
+
 /** «54 % con dato», «mismo valor en todos», «casi sin datos». */
 export function notaDeCampo(ficha) {
     if (!ficha) return '';

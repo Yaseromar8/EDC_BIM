@@ -10,7 +10,8 @@ import ColumnConfiguratorModal from './ColumnConfiguratorModal';
 import { leerInventoryConfig, fijarInventoryConfig, columnasParaElGrid, columnasDesdeElGrid } from '../lib/inventoryConfig';
 import * as Tabla from '../lib/inventoryTabla';
 import { libroDeLaTabla } from '../lib/inventoryExport';
-import { catalogoDeCampos } from '../lib/inventoryCatalogo';
+import { catalogoDeCampos, fichaDelServidor } from '../lib/inventoryCatalogo';
+import { columnasSinBajar, columnasQueFaltan, asegurarColumnas } from '../lib/inventarioPorModelo';
 import * as Buscador from '../lib/inventoryBuscar';
 import * as Partidas from '../lib/planillaPartidas';
 import { deducirRoles, diccionarioDeducido } from '../lib/planillaPerfil';
@@ -383,6 +384,10 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
     // Internamente sigue usando `null` = todas, que es lo que su render espera;
     // la traduccion al triestado vive en un solo sitio, en lib/inventoryConfig.
     const [selectedColumnKeys, setSelectedColumnKeys] = useState(() => columnasParaElGrid(null)); // null = auto (show all)
+    // INVENTARIO ESTRECHO (docs/rendimiento/21): las columnas que YA están en las filas. Sin elegir columnas se ven
+    // estas (no todas las del catálogo: eso sería bajarlo todo); las demás se ofrecen y se piden al elegirlas.
+    // null = inventario completo, como siempre.
+    const [clavesCargadas, setClavesCargadas] = useState(null);
     const [columnConfigOpen, setColumnConfigOpen] = useState(false);
     const [highlightedDbId, setHighlightedDbId] = useState(null);
     const [scrollTop, setScrollTop] = useState(0);
@@ -440,8 +445,15 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
         setHighlightedDbId(null);
         setInventoryError(null);
         const ready = e => { if (e.detail?.obra === activeModelUrn) setInventoryRevision(v => v + 1); };
+        // Llegaron columnas a demanda (lib/inventarioPorModelo.js · asegurarColumnas): mismas filas, más claves.
+        const columnasNuevas = () => {
+            if (window.postgresInventoryUrn !== activeModelUrn) return;
+            if (window.__inventoryCache) delete window.__inventoryCache[activeModelUrn];
+            setInventoryRevision(v => v + 1);
+        };
         window.addEventListener('inventory-ready', ready);
-        return () => window.removeEventListener('inventory-ready', ready);
+        window.addEventListener('inventario-columnas', columnasNuevas);
+        return () => { window.removeEventListener('inventory-ready', ready); window.removeEventListener('inventario-columnas', columnasNuevas); };
     }, [activeModelUrn]);
     const [totalsPickerOpen, setTotalsPickerOpen] = useState(false);
     const [totalColumns, setTotalColumns] = useState(() => new Set(leerInventoryConfig().totals)); // Set of column keys
@@ -713,10 +725,11 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
             // CACHÉ TANDEM: Si ya tenemos datos en memoria para EL FRENTE ACTUAL, usarlos al instante
             if (!window.__inventoryCache) window.__inventoryCache = {};
             if (window.__inventoryCache[activeModelUrn]?.identityFormat === INVENTORY_IDENTITY_FORMAT) {
-                const { mappedData, cols, orderedCols } = window.__inventoryCache[activeModelUrn];
+                const { mappedData, cols, orderedCols, cargadas } = window.__inventoryCache[activeModelUrn];
                 console.log(`[Inventory] ⚡ Cache hit for ${activeModelUrn} — ${mappedData.length} items loaded instantly`);
                 if (!isMounted) return;
                 setAllPropertyKeys(Tabla.columnasSinDuplicados(orderedCols));
+                setClavesCargadas(cargadas || null);
                 setColumns(cols);
                 setRawData(mappedData);
                 setFlattenedData(mappedData);
@@ -771,7 +784,12 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
                         cols.push({ key: p, header: p, width: p === 'Name' ? 240 : 160 });
                     });
 
-                    result = { mappedData, cols, orderedCols };
+                    // Inventario estrecho: las columnas del catálogo que aún no vinieron se ofrecen detrás.
+                    const sinBajar = columnasSinBajar(window.postgresInventory);
+                    result = sinBajar.size
+                        ? { mappedData, cols, orderedCols: [...orderedCols, ...[...sinBajar.keys()].filter(k => !orderedCols.includes(k))],
+                            cargadas: orderedCols }
+                        : { mappedData, cols, orderedCols };
                 } else {
                     const res = await apiFetch(urlInventario(BACKEND_URL, activeModelUrn));
                     await requireInventoryResponse(res);
@@ -787,6 +805,7 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
                 console.log(`[Inventory] 📦 First load for ${activeModelUrn} — ${result.mappedData.length} items cached for instant re-open`);
 
                 setAllPropertyKeys(Tabla.columnasSinDuplicados(result.orderedCols));
+                setClavesCargadas(result.cargadas || null);
                 setColumns(result.cols);
                 setRawData(result.mappedData);
                 setFlattenedData(result.mappedData);
@@ -824,10 +843,30 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
         setFlattenedData(porElementoActivo ? porElemento(filas).filas : filas);
     }, [rawData, filterResult, activeModelUrn, isolatedExtIds, activeSelectionFilter, showAssetsOnly, porElementoActivo]);
 
+    const columnasPorDefecto = useMemo(() => (clavesCargadas ? Tabla.columnasSinDuplicados(clavesCargadas) : allPropertyKeys),
+        [clavesCargadas, allPropertyKeys]);
+
+    // Inventario estrecho: una columna elegida que aún no está en las filas se pide (y la tabla se recarga al llegar).
+    useEffect(() => {
+        if (!selectedColumnKeys || !clavesCargadas) return;
+        const faltan = columnasQueFaltan(window.postgresInventory, selectedColumnKeys);
+        if (faltan.length) asegurarColumnas(window.postgresInventory, faltan)
+            .catch(err => console.warn('[Planilla] No se pudo bajar una columna:', err));
+    }, [selectedColumnKeys, clavesCargadas]);
+    // Lo mismo para buscar en un parámetro, agrupar, filtrar u ordenar la tabla por una columna aún no bajada.
+    useEffect(() => {
+        if (!clavesCargadas) return;
+        const usadas = [campoBusqueda, groupByKey, ...nivelesExtra, ...(filtroTabla?.reglas || []).map(r => r.campo),
+                        ...orden.map(o => o.campo)].filter(Boolean);
+        const faltan = columnasQueFaltan(window.postgresInventory, usadas);
+        if (faltan.length) asegurarColumnas(window.postgresInventory, faltan)
+            .catch(err => console.warn('[Planilla] No se pudo bajar una columna:', err));
+    }, [clavesCargadas, campoBusqueda, groupByKey, nivelesExtra, filtroTabla, orden]);
+
     // React to column selection changes
     useEffect(() => {
         if (allPropertyKeys.length === 0) return;
-        const keysToShow = selectedColumnKeys || allPropertyKeys;
+        const keysToShow = selectedColumnKeys || columnasPorDefecto;
         // Primero el nombre legible; el identificador interno va al final.
         const cols = [];
         keysToShow.forEach(p => {
@@ -835,7 +874,7 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
         });
         cols.push({ key: 'dbId', header: 'Id. elemento', width: 280 });
         setColumns(cols);
-    }, [selectedColumnKeys, allPropertyKeys]);
+    }, [selectedColumnKeys, allPropertyKeys, columnasPorDefecto]);
 
 
     // (A) Tabla -> Visor
@@ -1085,7 +1124,13 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
 
     // Qué es cada campo y cuánto dato tiene (filtro, agrupar, columnas). Sobre
     // todas las filas cargadas, no sobre las filtradas: no cambia al filtrar.
-    const catalogo = useMemo(() => catalogoDeCampos(rawData, allPropertyKeys || []), [rawData, allPropertyKeys]);
+    const catalogo = useMemo(() => {
+        const sinBajar = clavesCargadas ? columnasSinBajar(window.postgresInventory) : new Map();
+        const fichas = catalogoDeCampos(rawData, (allPropertyKeys || []).filter(k => !sinBajar.has(k)));
+        const total = (window.postgresInventory || []).length;
+        for (const c of sinBajar.values()) fichas.set(c.clave, fichaDelServidor(c, total));
+        return fichas;
+    }, [rawData, allPropertyKeys, clavesCargadas]);
 
     // Medidas que se pueden sumar en lo encontrado (numéricas con unidad que se
     // suman), por cobertura; por defecto las que tienen dato en la mitad o más.
@@ -1167,6 +1212,14 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
     // Las hojas las prepara lib/inventoryExport.js (probado sin navegador).
     const handleExportExcel = useCallback(async () => {
         if (!filasTabla.length || !columnasVista.length) return;
+        // Inventario estrecho: una columna visible que aún no llegó se pide antes (normalmente ya está: se pide al
+        // elegirla). La tabla se recarga con ella y entonces el Excel sale completo.
+        const faltan = columnasQueFaltan(window.postgresInventory, columnasVista.map(c => c.key));
+        if (faltan.length) {
+            await asegurarColumnas(window.postgresInventory, faltan).catch(() => {});
+            ventana.alert('Se terminaron de cargar columnas de la tabla. Pulsa «Excel» otra vez para descargarlo completo.');
+            return;
+        }
         // Solo al exportar: la librería de Excel (~95 KB) no viaja en cada apertura de View.
         const XLSX = await import('xlsx');
         const hojas = vista === 'partidas' && dicPartidas ? Partidas.hojasDePartidas(
@@ -2012,7 +2065,7 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
                             {item('Filtrar por esta columna', () => { setFiltroTabla(f => ({ ...f, reglas: [...f.reglas, { campo: c, op: 'contiene', valor: '' }] })); setFiltroAbierto(true); }, c === 'dbId')}
                             <div style={{ height: '1px', background: 'var(--v-linea)', margin: '4px 0' }} />
                             {item('Ocultar columna', () => {
-                                const actuales = (selectedColumnKeys || allPropertyKeys).filter(k => k !== c);
+                                const actuales = (selectedColumnKeys || columnasPorDefecto).filter(k => k !== c);
                                 setSelectedColumnKeys(actuales);
                                 fijarInventoryConfig({ columns: columnasDesdeElGrid(actuales, allPropertyKeys) });
                             }, c === 'dbId')}
@@ -2046,7 +2099,7 @@ const InventoryDataGrid = ({ activeModelUrn = 'global', filterResult, filterProg
                 onClose={() => setColumnConfigOpen(false)}
                 availableColumns={allPropertyKeys}
                 catalogo={catalogo}
-                selectedColumns={selectedColumnKeys || allPropertyKeys}
+                selectedColumns={selectedColumnKeys || columnasPorDefecto}
                 onUpdate={(newCols) => {
                     const todas = newCols.length === allPropertyKeys.length;
                     setSelectedColumnKeys(todas ? null : newCols);
