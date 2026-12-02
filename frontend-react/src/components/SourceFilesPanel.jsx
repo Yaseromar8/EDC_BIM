@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import './SourceFilesPanel.css';
 import { TODOS } from '../lib/conjuntosDeModelos.js';
+import { agruparModelos, debeAgrupar, filtrarModelos, leerAbiertos, guardarAbiertos, MIN_PARA_AGRUPAR } from '../lib/gruposDeModelos.js';
 
 // --- ICONS ---
 
@@ -203,43 +204,28 @@ const SourceFilesPanel = ({
     const extractingCount = models.filter(m => extractionJobs[m.urn]?.isActive).length;
     const conjuntos = conjuntosModelos && models.length > 1 ? conjuntosModelos : null;
     const estaCargado = (m) => !conjuntos || !(conjuntos.cargados instanceof Set) || conjuntos.cargados.has(String(m.id));
+    const normUrn = (u) => String(u || '').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const estaOculto = (m) => hiddenModels.some(u => normUrn(u) === normUrn(m.urn));
 
-    return (
-        <div className="source-files-panel">
-            <div className="sfp-header">
-                <h3>MODELOS</h3>
-                <button className="sfp-import-btn" onClick={onImport}>
-                    <PlusIcon /> <span style={{ marginLeft: 4 }}>Importar</span>
-                </button>
-            </div>
+    // AGRUPADO POR ESPECIALIDAD (docs/visor/84): con muchos modelos, un grupo plegable por especialidad (del nombre
+    // ISO 19650), buscador, y cargar u ocultar el grupo entero. Con pocos, la lista de siempre.
+    const frente = models[0]?.appProjectId || '';
+    const [busqueda, setBusqueda] = useState('');
+    const [abiertos, setAbiertos] = useState(() => leerAbiertos(frente));
+    const [frenteAbiertos, setFrenteAbiertos] = useState(frente);
+    if (frenteAbiertos !== frente) { setFrenteAbiertos(frente); setAbiertos(leerAbiertos(frente)); }
+    const conBuscador = models.length >= MIN_PARA_AGRUPAR;
+    const filtrados = useMemo(() => filtrarModelos(models, conBuscador ? busqueda : ''), [models, busqueda, conBuscador]);
+    const grupos = useMemo(() => agruparModelos(models), [models]);
+    const agrupar = debeAgrupar(grupos, models.length);
+    const alternarAbierto = (codigo) => {
+        const n = new Set(abiertos);
+        if (n.has(codigo)) n.delete(codigo); else n.add(codigo);
+        setAbiertos(n);
+        guardarAbiertos(frente, n);
+    };
 
-            {conjuntos && <BarraDeConjuntos c={conjuntos} total={models.length} />}
-
-            {/* Barra de acciones globales: actualizar todos + estado de extracción */}
-            {(pendingCount > 0 || extractingCount > 0) && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderBottom: '1px solid #e8e6dc', fontSize: 13 }}>
-                    {pendingCount > 0 && (
-                        <button
-                            onClick={() => onUpdateAll && onUpdateAll()}
-                            disabled={updateAllBusy}
-                            style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px', background: updateAllBusy ? '#e8e6dc' : '#507294', color: '#ffffff', border: 'none', borderRadius: 6, fontWeight: 600, fontSize: 13, cursor: updateAllBusy ? 'default' : 'pointer' }}
-                        >
-                            {updateAllBusy ? 'Actualizando…' : `Actualizar todos (${pendingCount})`}
-                        </button>
-                    )}
-                    {extractingCount > 0 && (
-                        <span style={{ color: '#c2a878', display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span className="sfp-check-spinner" /> Extrayendo {extractingCount} modelo{extractingCount !== 1 ? 's' : ''}…
-                        </span>
-                    )}
-                </div>
-            )}
-
-            <div className="sfp-list">
-                {models.length === 0 && (
-                    <div className="sfp-empty">No hay modelos cargados</div>
-                )}
-                {models.map(model => {
+    const renderModelo = (model) => {
                     const norm = (u) => String(u || '').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
                     const isHidden = hiddenModels.some(u => norm(u) === norm(model.urn));
                     const isExpanded = expandedModels[model.id];
@@ -460,7 +446,125 @@ const SourceFilesPanel = ({
                             )}
                         </div>
                     );
-                })}
+    };
+
+    const renderGrupo = (g, enLaBusqueda) => {
+        const abierto = enLaBusqueda.length > 0 && busqueda.trim() ? true : abiertos.has(g.codigo);
+        const cargadosDelGrupo = g.modelos.filter(estaCargado);
+        const todosCargados = cargadosDelGrupo.length === g.modelos.length;
+        const ninguno = cargadosDelGrupo.length === 0;
+        // Descargar el grupo no puede dejar el visor vacío: si son todos los cargados, la casilla no se deja quitar.
+        const soloEste = conjuntos && todosCargados && conjuntos.visibles.length === cargadosDelGrupo.length;
+        const visiblesDelGrupo = cargadosDelGrupo.filter(m => !estaOculto(m));
+        const extrayendo = g.modelos.filter(m => extractionJobs[m.urn]?.isActive).length;
+        const fallidos = g.modelos.filter(m => { const j = extractionJobs[m.urn]; return j && !j.isActive && j.fallo; }).length;
+        const conVersion = g.modelos.filter(m => availableUpdates[m.id]?.has_update).length;
+        const alternarVista = () => {
+            // Con alguno visible se ocultan todos; si están todos ocultos, se muestran. Solo los cargados.
+            const objetivo = visiblesDelGrupo.length ? visiblesDelGrupo : cargadosDelGrupo;
+            objetivo.forEach(m => onToggleVisibility(m.urn));
+        };
+
+        return (
+            <div key={g.codigo} className={`sfp-grupo ${abierto ? 'abierto' : ''}`}>
+                <div className="sfp-grupo-fila" onClick={() => alternarAbierto(g.codigo)} title={g.rotulo}>
+                    <button className="sfp-list-chevron" aria-expanded={abierto} aria-label={abierto ? `Plegar ${g.rotulo}` : `Desplegar ${g.rotulo}`}>
+                        {abierto ? <ChevronDown /> : <ChevronRight />}
+                    </button>
+                    {conjuntos && (
+                        <input type="checkbox" className="sfp-cargado" checked={todosCargados}
+                            ref={el => { if (el) el.indeterminate = !todosCargados && !ninguno; }}
+                            disabled={soloEste}
+                            aria-label={todosCargados ? `Descargar ${g.rotulo}` : `Cargar ${g.rotulo}`}
+                            title={soloEste ? 'Tiene que quedar al menos un modelo cargado'
+                                : todosCargados ? 'Descargar todo el grupo' : 'Cargar todo el grupo'}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => conjuntos.alternarGrupo(g.modelos.map(m => m.id), !todosCargados)} />
+                    )}
+                    <span className="sfp-grupo-nombre">{g.rotulo}</span>
+                    <span className="sfp-grupo-cuenta">
+                        {conjuntos && !todosCargados ? `${cargadosDelGrupo.length}/${g.modelos.length}` : g.modelos.length}
+                    </span>
+                    <div className="sfp-spacer"></div>
+                    {extrayendo > 0 && <span className="sfp-grupo-estado" title={`Extrayendo ${extrayendo}`}><span className="sfp-check-spinner" /></span>}
+                    {fallidos > 0 && <span className="sfp-grupo-estado sfp-grupo-estado--error" title={`${fallidos} con la extracción fallida`}>⚠ {fallidos}</span>}
+                    {conVersion > 0 && <span className="sfp-grupo-estado sfp-grupo-estado--nueva" title={`${conVersion} con versión nueva`}>{conVersion} nueva{conVersion !== 1 ? 's' : ''}</span>}
+                    <div className="sfp-actions sfp-grupo-acciones">
+                        <button className={`sfp-action-btn eye ${visiblesDelGrupo.length ? '' : 'off'}`}
+                            disabled={ninguno}
+                            title={visiblesDelGrupo.length ? 'Ocultar el grupo' : 'Mostrar el grupo'}
+                            onClick={(e) => { e.stopPropagation(); alternarVista(); }}>
+                            <EyeIcon off={!visiblesDelGrupo.length} />
+                        </button>
+                    </div>
+                </div>
+                {abierto && (
+                    <div className="sfp-grupo-modelos">
+                        {(busqueda.trim() ? enLaBusqueda : g.modelos).map(renderModelo)}
+                    </div>
+                )}
+            </div>
+        );
+    };
+
+    let cuerpoDeLaLista;
+    if (agrupar) {
+        const enFiltro = new Set(filtrados.map(m => m.id));
+        cuerpoDeLaLista = grupos
+            .map(g => ({ g, enLaBusqueda: g.modelos.filter(m => enFiltro.has(m.id)) }))
+            .filter(({ enLaBusqueda }) => !busqueda.trim() || enLaBusqueda.length)
+            .map(({ g, enLaBusqueda }) => renderGrupo(g, enLaBusqueda));
+    } else {
+        cuerpoDeLaLista = filtrados.map(renderModelo);
+    }
+    const sinCoincidencias = conBuscador && busqueda.trim() && !filtrados.length;
+
+    return (
+        <div className="source-files-panel">
+            <div className="sfp-header">
+                <h3>MODELOS</h3>
+                <button className="sfp-import-btn" onClick={onImport}>
+                    <PlusIcon /> <span style={{ marginLeft: 4 }}>Importar</span>
+                </button>
+            </div>
+
+            {conjuntos && <BarraDeConjuntos c={conjuntos} total={models.length} />}
+
+            {conBuscador && (
+                <div className="sfp-buscador">
+                    <input type="search" className="sfp-buscador-input" placeholder={`Buscar en ${models.length} modelos…`}
+                        aria-label="Buscar modelo por nombre" value={busqueda} onChange={(e) => setBusqueda(e.target.value)} />
+                </div>
+            )}
+
+            {/* Barra de acciones globales: actualizar todos + estado de extracción */}
+            {(pendingCount > 0 || extractingCount > 0) && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderBottom: '1px solid #e8e6dc', fontSize: 13 }}>
+                    {pendingCount > 0 && (
+                        <button
+                            onClick={() => onUpdateAll && onUpdateAll()}
+                            disabled={updateAllBusy}
+                            style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px', background: updateAllBusy ? '#e8e6dc' : '#507294', color: '#ffffff', border: 'none', borderRadius: 6, fontWeight: 600, fontSize: 13, cursor: updateAllBusy ? 'default' : 'pointer' }}
+                        >
+                            {updateAllBusy ? 'Actualizando…' : `Actualizar todos (${pendingCount})`}
+                        </button>
+                    )}
+                    {extractingCount > 0 && (
+                        <span style={{ color: '#c2a878', display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span className="sfp-check-spinner" /> Extrayendo {extractingCount} modelo{extractingCount !== 1 ? 's' : ''}…
+                        </span>
+                    )}
+                </div>
+            )}
+
+            <div className="sfp-list">
+                {models.length === 0 && (
+                    <div className="sfp-empty">No hay modelos cargados</div>
+                )}
+                {sinCoincidencias && (
+                    <div className="sfp-empty">Ningún modelo contiene «{busqueda.trim()}»</div>
+                )}
+                {cuerpoDeLaLista}
             </div>
 
             {activeMenu && (

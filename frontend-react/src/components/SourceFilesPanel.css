@@ -472,3 +472,50 @@
 .sfp-item--descargado .sfp-label,
 .sfp-item--descargado .sfp-version-badge { opacity: 0.5; }
 .sfp-item--descargado .sfp-action-btn.eye { visibility: hidden; }
+
+/* AGRUPADO POR ESPECIALIDAD (docs/visor/84): una fila por especialidad, plegable; los modelos, sangrados debajo. */
+.sfp-buscador { padding: 8px 12px; border-bottom: 1px solid rgba(20, 20, 19, 0.05); }
+.sfp-buscador-input {
+    width: 100%;
+    box-sizing: border-box;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid rgba(20, 20, 19, 0.15);
+    border-radius: 4px;
+    background: #ffffff;
+    color: #141413;
+    font: inherit;
+    font-size: 13px;
+}
+.sfp-buscador-input:focus-visible { outline: 2px solid #507294; outline-offset: 1px; }
+.sfp-grupo { border-bottom: 1px solid rgba(20, 20, 19, 0.05); }
+.sfp-grupo-fila {
+    display: flex;
+    align-items: center;
+    padding: 6px 12px;
+    min-height: 36px;
+    cursor: pointer;
+    font-size: 13px;
+    color: #141413;
+}
+.sfp-grupo-fila:hover { background: rgba(20, 20, 19, 0.04); }
+.sfp-grupo-nombre { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sfp-grupo-cuenta {
+    margin-left: 8px;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: rgba(20, 20, 19, 0.06);
+    color: #72706b;
+    font-size: 12px;
+    line-height: 18px;
+    flex: none;
+}
+.sfp-grupo-estado { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-size: 12px; color: #72706b; flex: none; }
+.sfp-grupo-estado--error { color: #b93535; }
+.sfp-grupo-estado--nueva { color: #507294; }
+.sfp-grupo-fila .sfp-grupo-acciones { opacity: 0; }
+.sfp-grupo-fila:hover .sfp-grupo-acciones,
+.sfp-grupo-acciones:focus-within,
+.sfp-grupo-acciones:has(.eye.off) { opacity: 1; }
+.sfp-grupo-modelos { padding-left: 16px; }
+.sfp-grupo-modelos .sfp-item { border-bottom: none; }

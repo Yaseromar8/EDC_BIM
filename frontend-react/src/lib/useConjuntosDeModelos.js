@@ -9,7 +9,7 @@
 // cuando llegan los modelos y los conjuntos; `esperarSeleccion()` la entrega a la precarga del inventario para que no
 // normalice modelos que no se van a cargar.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { TODOS, modelosCargados, seleccionInicial, seleccionValida, conjuntoQueCoincide, alternarModelo,
+import { TODOS, modelosCargados, seleccionInicial, seleccionValida, conjuntoQueCoincide, alternarModelo, alternarVarios,
          linajeDeModelo, leerSeleccion, guardarSeleccion } from './conjuntosDeModelos.js';
 import { linajeDeUrn } from './savedViewV2.js';
 
@@ -94,6 +94,12 @@ export function useConjuntosDeModelos({ backendUrl, frente, modelos, compartido,
         if (nueva !== cargados) aplicar(nueva);
     }, [modelos, cargados, aplicar]);
 
+    // Un grupo entero del panel (docs/visor/84): una sola recarga del inventario, no una por modelo.
+    const alternarGrupo = useCallback((ids, cargar) => {
+        const nueva = alternarVarios(modelos, cargados, ids, cargar);
+        if (nueva !== cargados) aplicar(nueva);
+    }, [modelos, cargados, aplicar]);
+
     // Una Saved View (E-5) pide modelos por linaje: si alguno no está cargado, se carga (se añade a la selección).
     const asegurar = useCallback((linajes) => {
         if (!(cargados instanceof Set) || !Array.isArray(linajes) || !linajes.length) return;
@@ -147,6 +153,6 @@ export function useConjuntosDeModelos({ backendUrl, frente, modelos, compartido,
         return () => window.removeEventListener('viewer-request-models', alPedir);
     }, [asegurar]);
 
-    return { cargados, visibles, conjuntos, activo, error, alternar, elegir, guardarComo, actualizar, borrar, porDefecto,
+    return { cargados, visibles, conjuntos, activo, error, alternar, alternarGrupo, elegir, guardarComo, actualizar, borrar, porDefecto,
              esperarSeleccion, linajesCargados };
 }

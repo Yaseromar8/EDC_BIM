@@ -67,6 +67,20 @@ export function alternarModelo(modelos, cargados, id) {
     return seleccionValida(modelos, actual);
 }
 
+/**
+ * Cargar o descargar VARIOS a la vez (un grupo del panel, docs/visor/84). Descargar nunca deja cero modelos: si
+ * quitarlos vaciaría el visor, no se hace nada.
+ */
+export function alternarVarios(modelos, cargados, ids, cargar) {
+    const todos = (modelos || []).map(idDe);
+    const actual = cargados instanceof Set ? new Set(cargados) : new Set(todos);
+    for (const id of (ids || []).map(String)) {
+        if (cargar) actual.add(id); else actual.delete(id);
+    }
+    if (!actual.size) return cargados;
+    return seleccionValida(modelos, actual);
+}
+
 /** El linaje (documento) de un modelo: el del inventario. `itemId`, o el que se deduce de su URN. */
 export function linajeDeModelo(modelo, linajeDeUrn) {
     if (typeof modelo?.itemId === 'string' && modelo.itemId) return modelo.itemId;
