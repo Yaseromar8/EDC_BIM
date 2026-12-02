@@ -542,6 +542,49 @@ def _propiedades_por_identificadores(query_url, headers, ids, recibir, job_id, c
                              'message': f'Descargando propiedades por identificadores ({cuantos()} de {len(ids)})...'})
 
 
+# 15 min: Autodesk arma el árbol la primera vez que se le pide, y con un NWC grande recién subido 3 min no bastaron
+# (1-dic-2026). Cada intento renueva el trabajo, así que `get_job` no lo da por muerto mientras espera.
+ARBOL_INTENTOS = 180
+ARBOL_ESPERA = 5
+
+
+def _arbol_de_autodesk(url, headers, avisar, dormir=None):
+    """Los objetos del árbol de una vista (`data.objects`), esperando mientras Autodesk lo prepara.
+
+    «Todavía no» llega de dos formas. Un 202, como dice su documentación, y un «200» SIN CUERPO: visto en producción
+    el 1-dic-2026 con NWC subidos dos minutos antes, que acababan en «Expecting value: line 1 column 1 (char 0)» en
+    vez de inventario. Las dos se esperan. Si tras ARBOL_INTENTOS sigue sin árbol, se dice en castellano, nunca ese
+    mensaje de Python. Un árbol que llega pero no trae la lista de objetos sigue siendo INCOMPLETE_APS_HIERARCHY."""
+    from inventory_identity import IdentityError
+    dormir = dormir or time.sleep
+    vacio = None
+    for intento in range(ARBOL_INTENTOS):
+        resp = _aps('GET', url, headers=headers)
+        if resp.status_code != 202:
+            resp.raise_for_status()
+            try:
+                payload = resp.json()
+            except ValueError:
+                vacio = f'{resp.status_code}, {len(resp.content or b"")} bytes'
+                print(f"[Extractor] Fase 2.1 - Autodesk respondió {vacio} sin árbol legible, "
+                      f"intento {intento + 1}/{ARBOL_INTENTOS}")
+            else:
+                data = payload.get('data') if isinstance(payload, dict) else None
+                objetos = data.get('objects') if isinstance(data, dict) else None
+                if resp.status_code != 200 or not isinstance(objetos, list):
+                    raise IdentityError('INCOMPLETE_APS_HIERARCHY')
+                return objetos
+        if intento < ARBOL_INTENTOS - 1:
+            avisar(intento + 1)
+            dormir(ARBOL_ESPERA)
+    if vacio:
+        raise Exception(f"Autodesk aún no entrega el árbol del modelo (respondió {vacio}, "
+                        f"{ARBOL_INTENTOS} veces en {ARBOL_INTENTOS * ARBOL_ESPERA // 60} min). "
+                        f"Suele pasar con un modelo recién subido: vuelve a extraerlo en unos minutos.")
+    raise Exception(f"Autodesk sigue preparando el árbol del modelo tras {ARBOL_INTENTOS * ARBOL_ESPERA // 60} min: "
+                    f"vuelve a extraerlo en unos minutos.")
+
+
 def _aps_collection(response):
     """Una coleccion ausente/malformada NO es una extraccion vacia completa."""
     from inventory_identity import IdentityError
@@ -816,19 +859,10 @@ def extract_metadata_task(urn, target_urn, job_id, purge_source_urns=None, scope
         # INCOMPLETE_APS_HIERARCHY). Los dos casos solo aparecen con modelos grandes.
         hier_url = f"{APS_MD_URL}/{urn}/metadata/{guid}?forceget=true"
         print(f"[Extractor] Fase 2.1 - GET {hier_url}")
-        for intento_arbol in range(36):
-            hier_resp = _aps('GET', hier_url, headers=headers)
-            if hier_resp.status_code != 202:
-                break
-            set_job(job_id, {'status': 'pending', 'progress': 70,
-                             'message': f'Autodesk prepara el árbol del modelo (intento {intento_arbol + 1})...'})
-            time.sleep(5)
-        hier_resp.raise_for_status()
-        hierarchy_payload = hier_resp.json()
-        hierarchy_data = hierarchy_payload.get('data') if isinstance(hierarchy_payload, dict) else None
-        hier_objects = hierarchy_data.get('objects') if isinstance(hierarchy_data, dict) else None
-        if hier_resp.status_code != 200 or not isinstance(hier_objects, list):
-            raise IdentityError('INCOMPLETE_APS_HIERARCHY')
+        hier_objects = _arbol_de_autodesk(
+            hier_url, headers,
+            lambda n: set_job(job_id, {'status': 'pending', 'progress': 70,
+                                       'message': f'Autodesk prepara el árbol del modelo (intento {n})...'}))
 
         parent_map = {}
         def build_parent_map(objects_list, parent_id):
@@ -870,7 +904,7 @@ def extract_metadata_task(urn, target_urn, job_id, purge_source_urns=None, scope
         
         # El árbol ya dio lo que hacía falta (padres, hojas y nombres de los padres): se suelta antes de
         # bajar las propiedades. Con 300.000 nodos son cientos de MB que no deben convivir con lo demás.
-        del hierarchy_payload, hierarchy_data, hier_objects, hier_resp
+        del hier_objects
 
         # Fase 2: Extracción Properties (Paginada)
         # Usamos POST .../properties:query con paginación para garantizar cobertura total.
