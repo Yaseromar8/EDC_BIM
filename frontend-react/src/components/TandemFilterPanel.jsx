@@ -27,6 +27,7 @@ const FilterCategory = React.memo(({
     customValueColors,
     ready,
     nombreAmbiguo,
+    cargando,
     DEFAULT_VISIBLE_VALUES,
     PALETTE
 }) => {
@@ -131,7 +132,11 @@ const FilterCategory = React.memo(({
                         real por el que el B4 cualificó el título. */}
                     <span className="tandem-group-title" title={prop.id}>{nombreAmbiguo ? prop.id : (prop.name || prop.id)}</span>
                     {/* «Sin restricción» es «todos»: la cuenta lo dice. */}
-                    <span className="tandem-group-count">({sinRestriccion ? total : selectedValues.length} of {total})</span>
+                    {/* Sus valores aún vienen del servidor (inventario estrecho), o la propiedad se acaba de añadir y
+                        todavía no tiene cálculo: no es «0 of 0». */}
+                    {cargando || !bucket
+                        ? <span className="tandem-group-count" title="Bajando los valores de esta propiedad">(cargando…)</span>
+                        : <span className="tandem-group-count">({sinRestriccion ? total : selectedValues.length} of {total})</span>}
                 </div>
                 <div className="tandem-actions" style={{ gap: '4px', alignItems: 'center' }}>
                     <button className={`tandem-action-btn ${searchConfig?.open ? 'active' : ''}`} title="Search" onClick={() => setFacetSearch(prev => ({ ...prev, [prop.id]: { open: !prev[prop.id]?.open, query: '' } }))}>
@@ -666,6 +671,14 @@ const TandemFilterPanel = ({
 
     const [heatmapConfig, setHeatmapConfig] = useState(null);
     const [isProcessing, setIsProcessing] = useState(false);
+    // Propiedades cuyos valores aún están bajando (inventario estrecho, lib/filterRuntimeBridge.js): solo ellas dicen
+    // «cargando…»; las demás se ven con sus números.
+    const [columnasPendientes, setColumnasPendientes] = useState(() => new Set(window.__columnasPendientes || []));
+    useEffect(() => {
+        const alCambiar = e => setColumnasPendientes(new Set(e.detail?.claves || []));
+        window.addEventListener('filtros-columnas-pendientes', alCambiar);
+        return () => window.removeEventListener('filtros-columnas-pendientes', alCambiar);
+    }, []);
 
     // Escuchar cuando el nativo termine para apagar el spinner
     useEffect(() => {
@@ -1037,6 +1050,7 @@ const TandemFilterPanel = ({
                         searchConfig={facetSearch[prop.id]}
                         isColorActive={filterColors[prop.id]}
                         nombreAmbiguo={nombresRepetidos.has(prop.name || prop.id)}
+                        cargando={columnasPendientes.has(prop.id)}
                         togglePropertyAll={togglePropertyAll}
                         seleccionarTodos={(id, valores) => setFilterSelections(prev => ({ ...prev, [id]: valores }))}
                         handleValueToggle={handleValueToggle}

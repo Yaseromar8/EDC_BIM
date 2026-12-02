@@ -149,5 +149,84 @@ caso('sin inventario estrecho no hace nada', (await asegurarColumnas(completo.ma
     caso('sin almacén ni dirección: estrecho', inventarioEstrechoActivo('F', null, undefined));
 }
 
+// ── Varios modelos a la vez, y un fallo no se lleva lo ya escrito (2-dic-2026) ─────────────────────────────────────
+{
+    const base = servidor();
+    let enVuelo = 0, maximo = 0;
+    const lento = { pedidas: base.pedidas, pedir: async url => {
+        if (!/vista=columnas/.test(url)) return base.pedir(url);
+        enVuelo++; maximo = Math.max(maximo, enVuelo);
+        await new Promise(r => setTimeout(r, 20));
+        enVuelo--;
+        return base.pedir(url);
+    } };
+    const inv = await cargar(lento, { estrecho: true });
+    await asegurarColumnas(inv.mappedData, ['Datos::Marca', 'Tubería::Diámetro']);
+    caso('las columnas de los dos modelos se piden a la vez, no una detrás de otra', maximo === 2);
+    caso('y llegan las de los dos', inv.mappedData[3]['Datos::Marca'] === 'M3' && inv.mappedData[25 + 4]['Tubería::Diámetro'] === '4"');
+
+    const roto = { pedidas: [], pedir: async url => (/vista=columnas/.test(url) && /BBBB/.test(url))
+        ? new Response('no', { status: 500 }) : base.pedir(url) };
+    const inv2 = await cargar(roto, { estrecho: true });
+    let error = null;
+    try { await asegurarColumnas(inv2.mappedData, ['Datos::Marca', 'Tubería::Diámetro']); } catch (e) { error = e; }
+    caso('si un modelo falla, se avisa del error', /HTTP 500/.test(String(error?.message)));
+    caso('...pero lo que otro modelo ya trajo queda escrito', inv2.mappedData[3]['Datos::Marca'] === 'M3');
+}
+
+// ── Filtros no se vacía mientras llega una propiedad nueva (2-dic-2026) ─────────────────────────────────────────────
+{
+    const { mountFiltersRuntime } = await import('../src/lib/filterRuntimeBridge.js');
+    const { makeRuntimeFixture, microtasks, tick } = await import('./filtersRuntime/fixture.mjs');
+    const montar = async (estado) => {
+        const base = servidor();
+        let soltar; const puerta = new Promise(r => { soltar = r; });
+        const conPuerta = { pedidas: base.pedidas, pedir: async url => {
+            if (/vista=columnas/.test(url)) await puerta;
+            return base.pedir(url);
+        } };
+        const inv = await cargar(conPuerta, { estrecho: true });
+        const urns = ['V-' + LA, 'V-' + LB];
+        const f = makeRuntimeFixture({ sources: urns });
+        f.host.postgresInventory = inv.mappedData;
+        f.host.rosettaToDbId = Object.fromEntries(urns.map(u => [u, Object.fromEntries(
+            inv.mappedData.filter(r => r.source_urn === u).map((r, i) => [r.external_id, i + 1]))]));
+        const pendientes = [];
+        f.host.addEventListener('filtros-columnas-pendientes', e => pendientes.push(e.detail.claves));
+        f.state = { ...f.state, schema: ['Cotas::Volumen', 'Datos::Marca', 'Otros::Comentarios'], ...estado };
+        const runtime = mountFiltersRuntime({ host: f.host, viewer: f.viewer, getIntent: () => f.state,
+            models: () => f.models, ready: () => true });
+        await microtasks(); await tick();
+        return { f, runtime, pendientes, soltar };
+    };
+    const esperar = async () => { for (let i = 0; i < 20; i++) { await microtasks(); await tick(); } };
+
+    // Una propiedad recién añadida, sin nada marcado.
+    const a = await montar({ filterProperties: ['Cotas::Volumen', 'Datos::Marca'], filterSelections: {} });
+    const r1 = a.f.host.__filterResult;
+    caso('propiedad nueva sin marcar: el resto se calcula ya (no se queda «actualizando»)', r1?.status === 'ready');
+    caso('...y la propiedad que ya estaba muestra sus valores', (r1?.facets?.['Cotas::Volumen']?.values?.length || 0) > 0);
+    caso('...y solo la nueva queda «cargando»', JSON.stringify(a.pendientes.at(-1)) === '["Datos::Marca"]'
+        && JSON.stringify(a.f.host.__columnasPendientes) === '["Datos::Marca"]');
+    a.soltar(); await esperar();
+    // 25 marcas del modelo A + el «vacío» de los 15 elementos de B, que no tienen Marca.
+    const marcas = (a.f.host.__filterResult?.facets?.['Datos::Marca']?.values || []).map(v => v.value);
+    caso('al llegar, la nueva se llena y deja de estar «cargando»',
+        marcas.length === 26 && marcas.includes('M3') && marcas.includes('M24')
+        && JSON.stringify(a.pendientes.at(-1)) === '[]');
+    a.runtime.dispose();
+
+    // La que falta TIENE valores marcados: calcular sin ella mostraría todo y luego ocultaría; se espera.
+    const b = await montar({ filterProperties: ['Cotas::Volumen', 'Otros::Comentarios'],
+        filterSelections: { 'Otros::Comentarios': ['revisar'] } });
+    caso('con valores marcados en la que falta: espera (sin cálculo a medias)', b.f.host.__filterResult?.status === 'pending'
+        && b.f.host.__filterResult?.diagnostics?.[0]?.code === 'INVENTORY_PENDING');
+    b.soltar(); await esperar();
+    caso('...y al llegar filtra bien (5 de 25 dicen «revisar»)', b.f.host.__filterResult?.status === 'ready'
+        && b.f.host.__filterResult.matches.length === 5);
+    b.runtime.dispose();
+    caso('al desmontar no queda nada «cargando»', JSON.stringify(b.f.host.__columnasPendientes) === '[]');
+}
+
 console.log(`${ok}/${ok + mal}`);
 process.exit(mal ? 1 : 0);

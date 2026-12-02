@@ -32,11 +32,25 @@ export function mountFiltersRuntime({ host, viewer, getIntent, models, ready }) 
                 console.warn('[Filtros] No se pudo bajar una columna; se calcula sin ella:',error); })
             .finally(()=>{ columnasEnCamino=null; if(!disposed) controller?.request({}, {force:true}); });
     };
+    // SOLO ESPERA LO QUE TIENE VALORES MARCADOS (2-dic-2026, el dueño: al añadir CGM_Partida el panel entero se quedaba
+    // en «0 of 0 · Actualizando filtros…», también Revit Category). Una propiedad recién añadida, sin nada marcado, no
+    // cambia qué se ve: el resto se calcula ya y esa propiedad sale «cargando…» en el panel (evento
+    // `filtros-columnas-pendientes`) hasta que llegan sus valores. Si la que falta SÍ tiene valores marcados, calcular
+    // sin ella enseñaría primero todo el modelo y luego lo ocultaría: entonces se espera, como antes.
+    let pendientesPublicadas='[]';
+    const publicarPendientes=claves=>{
+        const firma=JSON.stringify(claves);
+        if(firma===pendientesPublicadas) return;
+        pendientesPublicadas=firma; host.__columnasPendientes=claves;
+        emit('filtros-columnas-pendientes',{claves});
+    };
     const snapshot=state=>{
         const faltan=columnasQueFaltan(host.postgresInventory,clavesDeLaIntencion(state));
-        if(faltan.length) { pedirColumnas(faltan); return { scopeId:host.postgresInventoryUrn, rows:null,
-            datasetRevision:inventoryRevision(), tramos:null, rosetta:{},
-            models:(state.models || []).map(m=>({modelUrn:m.urn,ready:ready(m.urn)})) }; }
+        publicarPendientes(faltan);
+        if(faltan.length) pedirColumnas(faltan);
+        if(faltan.some(k=>(state.filterSelections?.[k] || []).length)) return { scopeId:host.postgresInventoryUrn,
+            rows:null, datasetRevision:inventoryRevision(), tramos:null, rosetta:{},
+            models:(state.models || []).map(m=>({modelUrn:m.urn,ready:ready(m.urn)})) };
         const revision=inventoryRevision();
         if(sourceRows!==host.postgresInventory || sourceRevision!==revision) {
             sourceRows=host.postgresInventory;sourceRevision=revision;
@@ -145,6 +159,7 @@ export function mountFiltersRuntime({ host, viewer, getIntent, models, ready }) 
         const ownedResult=controller.getResult();
         controller.dispose();driver.dispose();
         for(const [name,handler] of listeners) host.removeEventListener(name,handler);
+        publicarPendientes([]);
         // No stale result survives this runtime's lifetime.
         if(host.__filterResult===ownedResult) {
             host.__filterResult=null;

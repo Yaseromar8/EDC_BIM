@@ -271,13 +271,26 @@ export function asegurarColumnas(filas, claves) {
     return trabajo;
 }
 
+// VARIOS MODELOS A LA VEZ (2-dic-2026). Medido en producción con Sechura (26 RVT, CGM_Partida ya guardada en el
+// servidor): uno detrás de otro eran 11,2 s, ~0,45 s cada uno, casi todo espera de ida y vuelta. Cada modelo escribe
+// solo en su tramo de filas, así que el orden no importa. Si uno falla no se lanzan más, lo ya escrito se declara y
+// después se avisa del error (como antes).
+export const MODELOS_A_LA_VEZ = 6;
+
 async function pedirColumnas(e, filas, claves) {
     const caja = await abrirCaja(e.cajas);
     let tocadas = 0;
     const escritas = new Set();
-    for (const b of e.bloques) {
-        const pedir = clavesAPedir(b.catalogo, b.cargadas, claves);
-        if (!pedir.length) continue;
+    const trabajos = e.bloques.map(b => ({ b, pedir: clavesAPedir(b.catalogo, b.cargadas, claves) }))
+        .filter(t => t.pedir.length);
+    let siguiente = 0, fallo = null;
+    const obrero = async () => {
+        while (!fallo && siguiente < trabajos.length) {
+            const t = trabajos[siguiente++];
+            try { await columnasDeUnModelo(t); } catch (error) { fallo ??= error; }
+        }
+    };
+    const columnasDeUnModelo = async ({ b, pedir }) => {
         const respuestas = [];
         for (const lote of lotesDeClavesCrudas(b.catalogo, pedir)) {
             const url = urlDePieza(e.base, b.pieza, 'columnas', lote);
@@ -292,13 +305,15 @@ async function pedirColumnas(e, filas, claves) {
         }
         tocadas += escribirColumnas(filas.slice(b.desde, b.hasta), b.catalogo, pedir, respuestas, b.cargadas);
         for (const k of pedir) { const c = b.catalogo.get(k); escritas.add(c.clave); escritas.add(c.nombre); }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(MODELOS_A_LA_VEZ, trabajos.length) }, obrero));
     if (escritas.size) {
         declararClavesEscritasEnSitio([...escritas]);   // el índice de Filtros las mira en las filas, no en su memoria
         markInventoryRevision();
         try { globalThis.dispatchEvent?.(new CustomEvent('inventario-columnas', { detail: { claves: [...escritas] } })); }
         catch { /* sin window (banco) */ }
     }
+    if (fallo) throw fallo;
     return tocadas;
 }
 
