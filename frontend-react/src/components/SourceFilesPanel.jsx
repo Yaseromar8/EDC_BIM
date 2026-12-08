@@ -7,15 +7,16 @@ const MIN_PARA_BUSCADOR = 6;   // con menos modelos, un buscador estorba
 
 // --- ICONS ---
 
+// Flechas de línea, las mismas que Filtros (8-dic-2026, docs/ux/FILTROS_PANEL_SOBRIO.md).
 const ChevronRight = () => (
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" className="sfp-icon">
-        <path d="M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6-1.41-1.41z" />
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className="sfp-icon">
+        <path d="M6.5 4.5 10 8l-3.5 3.5" />
     </svg>
 );
 
 const ChevronDown = () => (
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" className="sfp-icon">
-        <path d="M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6-1.41-1.41z" />
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className="sfp-icon">
+        <path d="M4.5 6.5 8 10l3.5-3.5" />
     </svg>
 );
 

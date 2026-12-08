@@ -23,10 +23,28 @@ export function inventoryIdentity(row) {
     return identity;
 }
 
-export function inventoryRowKey(row) {
+function calcularClaveDeFila(row) {
     const identity = inventoryIdentity(row);
-    return identity ? JSON.stringify(Object.values(identity))
-        : JSON.stringify(['legacy-readonly', row?.source_urn || row?.model_urn || '', row?.dbId || row?.external_id || '']);
+    if (!identity) return JSON.stringify(['legacy-readonly', row?.source_urn || row?.model_urn || '', row?.dbId || row?.external_id || '']);
+    const key = JSON.stringify(Object.values(identity));
+    // La fila ya la trae (withInventoryIdentity): se devuelve esa misma cadena, sin guardar una copia más.
+    return row.element_key === key ? row.element_key : key;
+}
+
+// LA CLAVE DE CADA FILA, UNA VEZ (8-dic-2026, docs/rendimiento/24). Cada cambio de selección pedía la clave de las
+// 284.089 filas del hospital seis o siete veces (expresión regular del linaje y dos JSON.stringify por fila): 3,9 s
+// en los que el visor y la Planilla se quedaban congelados. Se recuerda por objeto fila junto con los siete campos de
+// los que sale; si alguno cambia (una fila editada EN SITIO), se recalcula. Mismo resultado que antes, siempre.
+const _claveDeFila = new WeakMap();
+export function inventoryRowKey(row) {
+    if (!row || typeof row !== 'object') return calcularClaveDeFila(row);
+    const g = _claveDeFila.get(row);
+    if (g && g.s === row.scope_id && g.l === row.source_lineage && g.e === row.external_id && g.k === row.element_key
+        && g.u === row.source_urn && g.m === row.model_urn && g.d === row.dbId) return g.clave;
+    const clave = calcularClaveDeFila(row);
+    _claveDeFila.set(row, { s: row.scope_id, l: row.source_lineage, e: row.external_id, k: row.element_key,
+        u: row.source_urn, m: row.model_urn, d: row.dbId, clave });
+    return clave;
 }
 
 export function withInventoryIdentity(node, row) {

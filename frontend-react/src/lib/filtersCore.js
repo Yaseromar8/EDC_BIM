@@ -116,13 +116,42 @@ export function filterInventoryRows(rows, result, scopeId) {
     return rows.filter(row => identities.has(inventoryRowKey(row)));
 }
 
+// SIN REHACER CLAVES DEL VISOR POR FILA (8-dic-2026, docs/rendimiento/24). Antes, por cada una de las 284.089 filas
+// del hospital, se construía su clave del visor (tres expresiones regulares y un JSON.stringify) y se recontaba el
+// universo entero, en cada cambio de selección y varias veces por cambio. Ahora se lee la selección (pocas claves) y a
+// cada fila solo se le pregunta por su modelo y su id. Misma condición, mismas filas y en el mismo orden:
+//   - una clave del visor de la selección es exactamente `JSON.stringify([urnSegura, id])`, así que se descompone
+//     (solo si al volver a escribirla sale la misma cadena) y se compara por partes;
+//   - el recuento de ids del universo solo hace falta si alguna fila trae su id suelto en la selección.
+const _urnSegura = new Map();
+const urnSeguraDe = u => {
+    let s = _urnSegura.get(u);
+    if (s === undefined) { s = _safeUrn(u); if (_urnSegura.size > 5000) _urnSegura.clear(); _urnSegura.set(u, s); }
+    return s;
+};
 export function refineInventorySelection(rows, selected, universe = rows) {
     if (!selected) return rows;
-    const counts = new Map();
-    for (const row of universe) counts.set(String(row.dbId), (counts.get(String(row.dbId)) || 0) + 1);
+    const delVisor = new Map();
+    for (const s of selected) {
+        if (typeof s !== 'string' || s[0] !== '[') continue;
+        let v;
+        try { v = JSON.parse(s); } catch { continue; }
+        if (!Array.isArray(v) || v.length !== 2 || typeof v[0] !== 'string' || typeof v[1] !== 'string' || JSON.stringify(v) !== s) continue;
+        let ids = delVisor.get(v[0]);
+        if (!ids) delVisor.set(v[0], ids = new Set());
+        ids.add(v[1]);
+    }
+    let counts = null;
+    const unaSolaVez = id => {
+        if (!counts) {
+            counts = new Map();
+            for (const row of universe) counts.set(String(row.dbId), (counts.get(String(row.dbId)) || 0) + 1);
+        }
+        return counts.get(String(id)) === 1;
+    };
     return rows.filter(row => selected.has(inventoryRowKey(row))
-        || selected.has(viewerElementKey(row.source_urn || row.model_urn, row.dbId))
-        || (counts.get(String(row.dbId)) === 1 && selected.has(row.dbId)));
+        || (delVisor.size > 0 && delVisor.get(urnSeguraDe(row.source_urn || row.model_urn))?.has(String(row.dbId)) === true)
+        || (selected.has(row.dbId) && unaSolaVez(row.dbId)));
 }
 
 // Monotonic revisions survive a viewer remount. No timestamp/cardinality keys.
