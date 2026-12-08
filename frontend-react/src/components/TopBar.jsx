@@ -1,6 +1,7 @@
 import React from 'react';
 import './TopBar.css';
 import { goToHub } from '../utils/hubLink';
+import { IconoPreguntar } from './PreguntarPanel';
 
 const BookmarkIcon = () => (
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -21,6 +22,8 @@ const TopBar = ({
     onLogout,
     togglePanel,
     isViewsActive,
+    isPreguntarActive = false,
+    onPreguntar = null,
     onLogoClick,
     selectedProject
 }) => {
@@ -71,6 +74,18 @@ const TopBar = ({
                 >
                     <BookmarkIcon />
                 </button>
+
+                {/* Preguntar (docs/visor/86): arriba a la derecha, como el asistente de Tandem; abre su panel a la derecha. */}
+                {onPreguntar && (
+                    <button
+                        className={`tool-btn preguntar-trigger ${isPreguntarActive ? 'active' : ''}`}
+                        onClick={onPreguntar}
+                        title="Preguntar al modelo"
+                    >
+                        <IconoPreguntar />
+                        <span style={{ fontSize: '12px', fontWeight: 700, marginLeft: '4px' }}>PREGUNTAR</span>
+                    </button>
+                )}
 
                 {user && (
                     <div className="user-profile-section" style={{ display: 'flex', alignItems: 'center', gap: '12px', marginLeft: '12px', borderLeft: '1px solid #52524d', paddingLeft: '12px' }}>

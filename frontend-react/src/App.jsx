@@ -14,6 +14,7 @@ import { capturarVistaV2 } from './lib/capturarVistaV2';
 import TopBar from './components/TopBar';
 import ViewsPanel from './components/ViewsPanel';
 import SourceFilesPanel from './components/SourceFilesPanel';
+import PreguntarPanel from './components/PreguntarPanel';
 import NativeFileTree from './components/NativeFileTree';
 import Viewer from './components/Viewer';
 import SecondaryViewer from './components/SecondaryViewer';
@@ -887,6 +888,14 @@ function App() {
   const [compareMode, setCompareMode] = useState(false); // Comparador (contractual vs avance)
   const [panelVisible, setPanelVisible] = useState(false);
   const [inventoryTabOpen, setInventoryTabOpen] = useState(false);
+  // Preguntar (docs/visor/86): su propio panel a la derecha, abierto o no con independencia del carril izquierdo.
+  const [preguntarAbierto, setPreguntarAbierto] = useState(false);
+  // «Ver en la Planilla» desde Preguntar: la abre con lo que respondió.
+  useEffect(() => {
+    const abrir = () => setInventoryTabOpen(true);
+    window.addEventListener('preguntar-abrir-planilla', abrir);
+    return () => window.removeEventListener('preguntar-abrir-planilla', abrir);
+  }, []);
   // La Planilla entera, viva, se puede llevar a otra ventana (docs/visor/37).
   const planillaAparte = usePanelAparte({ nombre: 'PlanillaAlephia', titulo: 'Planilla — ALEPHIA View' });
   const [inventoryPanelHeight, setInventoryPanelHeight] = useState(280);
@@ -4241,6 +4250,8 @@ function App() {
           activePanel={activePanel}
           togglePanel={togglePanel}
           isViewsActive={activePanel === 'views'}
+          isPreguntarActive={preguntarAbierto}
+          onPreguntar={isSharedMode ? null : () => setPreguntarAbierto(a => !a)}
           onLogoClick={() => {
             if (activePanel) {
               setActivePanel(null);
@@ -5280,6 +5291,12 @@ function App() {
             if (urn && trabajo) triggerBackgroundExtraction(urn, trabajo);
           }}
         />
+
+        {preguntarAbierto && !isSharedMode && (
+          <div className="preguntar-lateral">
+            <PreguntarPanel models={models} onClose={() => setPreguntarAbierto(false)} />
+          </div>
+        )}
 
         {/* Views Popover */}
         {
