@@ -1,87 +1,125 @@
-// Banco de Preguntar F1 (docs/visor/86 §6): las cifras de responder.js sobre un frente pequeño hecho a mano, con
-// los números contados a ojo. Frase → entender → responder, como en el panel. Sin visor ni red.
+// Banco de Preguntar POR COMBINACIONES (docs/visor/86 §8, regla 5 del dueño). Las frases se generan cruzando
+// verbo × medida × categoría × nivel × modelo × agrupación × formas de escribir (mayúsculas, tildes, errores de
+// tipeo, sinónimos). Cada una tiene que dar la respuesta CORRECTA, comprobada contra un oráculo que cuenta sobre la
+// verdad guardada en cada fila (`_v`) sin pasar por el código que se prueba, o un «no entiendo». NUNCA una cifra
+// equivocada, ni una cifra con palabras sin usar (se inyectan palabras sueltas para comprobarlo).
 // Uso: node frontend-react/pruebas/preguntar.responder.prueba.mjs
-import { crearVocabulario, entender } from '../src/lib/preguntar/entender.js';
-import { contextoDelFrente, facetasDelFrente, responder, canonicoDeNivel } from '../src/lib/preguntar/responder.js';
+import { prepararFrente, MODELOS } from './preguntar.frente.mjs';
+import { entender } from '../src/lib/preguntar/entender.js';
+import { responder } from '../src/lib/preguntar/responder.js';
+import { agruparModelos } from '../src/lib/gruposDeModelos.js';
+import { inventoryRowKey } from '../src/lib/inventoryIdentity.js';
 
-const ST = { urn: 'urn-st', name: 'PQT8-TAL-SEC1-XX-M3-ST-0001.rvt' };
-const AR = { urn: 'urn-ar', name: 'PQT8-TAL-SEC1-XX-M3-AR-0001.rvt' };
-const CAT = 'Standard::Revit Category', NIV = 'Restricciones::Nivel', NB = 'Restricciones::Nivel base',
-    MARCA = 'Datos de identidad::Marca', PART = 'DSI::Codigo de partida', VOL = 'Cotas::Volumen';
-let id = 0;
-const fila = (m, props) => ({ source_urn: m.urn, dbId: ++id, external_id: `e${id}`, ...props });
-const filas = [
-    // ST: 4 columnas (nivel base), 1 sin nivel, 1 sin marca, 1 sin partida; 2 vigas, una duplicada encima de otra
-    fila(ST, { [CAT]: 'Structural Columns', [NB]: 'Nivel 1', [MARCA]: 'C-1', [PART]: '01.01', [VOL]: '1.5 m³' }),
-    fila(ST, { [CAT]: 'Structural Columns', [NB]: 'Nivel 1', [MARCA]: '', [PART]: '01.01', [VOL]: '1.5 m³' }),
-    fila(ST, { [CAT]: 'Structural Columns', [NB]: 'NIVEL 2', [MARCA]: 'C-2', [PART]: '01.01', [VOL]: '2 m³' }),
-    fila(ST, { [CAT]: 'Structural Columns', [MARCA]: 'C-3', [PART]: '', [VOL]: '2 m³' }),
-    fila(ST, { [CAT]: 'Structural Framing', [NIV]: 'Nivel 2', [MARCA]: 'V-1', [PART]: '01.02', [VOL]: '0.75 m³' }),
-    fila(ST, { [CAT]: 'Structural Framing', [NIV]: 'Nivel 2', [MARCA]: 'V-1', [PART]: '01.02', [VOL]: '0.75 m³' }),
-    // AR: 3 muros (uno en «Nivle 1», mal escrito), 1 puerta
-    fila(AR, { [CAT]: 'Walls', [NIV]: 'Nivel 1', [MARCA]: 'M1', [PART]: '02.01' }),
-    fila(AR, { [CAT]: 'Walls', [NIV]: 'Nivle 1', [MARCA]: 'M2', [PART]: '02.01' }),
-    fila(AR, { [CAT]: 'Walls', [NIV]: 'Nivel 2', [MARCA]: '', [PART]: '02.01' }),
-    fila(AR, { [CAT]: 'Doors', [NIV]: 'Nivel 1', [MARCA]: 'P1', [PART]: '' }),
-];
-const claves = [CAT, NIV, NB, MARCA, PART, VOL];
-const ctx = contextoDelFrente({ claves, modelos: [ST, AR] });
-const vocab = crearVocabulario({ facetas: facetasDelFrente(filas, ctx), columnas: claves });
-// Caja: las dos vigas (ids 5 y 6) en el mismo sitio; el resto, cada una en el suyo.
-const cajaDe = f => (f.dbId === 5 || f.dbId === 6 ? '0,0,0,1000,200,300' : `caja${f.dbId}`);
+const { filas, ctx, vocab } = prepararFrente();
 
-const preguntar = (frase, parametro) => {
-    const i = entender(frase, vocab);
-    if (parametro) i.auditoria = { ...(i.auditoria || { tipo: 'vacio' }), parametro };
-    return { i, r: responder(i, filas, ctx, { cajaDe }) };
+// ── Formas de escribir ────────────────────────────────────────────────────────────────────────────────────────────
+const CATEGORIAS = {
+    'Structural Columns': ['columnas', 'COLUMNAS', 'columas', 'pilares', 'Columna'],
+    'Structural Framing': ['vigas', 'VIGAS', 'viags'],
+    Floors: ['losas', 'LOSAS', 'lsoas'],
+    Walls: ['muros', 'MUROS', 'paredes', 'mruos'],
+    Doors: ['puertas', 'PUERTAS', 'pueras'],
+    Pipes: ['tuberias', 'tuberías', 'TUBERIAS', 'caneria', 'tuebrias'],
+    'Plumbing Fixtures': ['aparatos sanitarios'],
 };
-const n = r => r.claves?.length ?? null;
-const celdas = r => (r.tabla?.filas || []).map(f => f.celdas.join(' | '));
+const NIVELES = {
+    1: ['nivel 1', 'NIVEL 1', 'nivle 1', 'piso 1', 'n1', 'NIVEL 01', 'primer nivel', '1er piso'],
+    2: ['nivel 2', 'NIVEL 2', 'segundo nivel', 'piso 2', 'N2'],
+    3: ['nivel 3', 'tercer piso', 'NIVLE 3'],
+    S: ['nivel sotano', 'NIVEL SÓTANO', 'sotano'],
+    A: ['azotea', 'la azotea'],
+};
+const MODELO = { ST: ['estructuras', 'ESTRUCTURAS', 'estrucutras'], AR: ['arquitectura'], PL: ['sanitarias'] };
+const GRUPOS = { '': [], 'por nivel': ['nivel'], 'en cada nivel': ['nivel'], 'por modelo': ['modelo'], 'por cada modelo': ['modelo'],
+    'por categoria': ['categoria'], 'por nivel y modelo': ['nivel', 'modelo'], 'por disciplina': ['disciplina'], 'por especialidad': ['disciplina'] };
+const CONTAR = ['cuantos', 'CUANTAS', '¿cuántos hay de', 'cuenta'];
+const AISLAR = ['aisla', 'AISLA', 'muestrame', 'ver'];
+const MEDIDAS = { vol: ['volumen de', 'VOLUMEN DE', 'suma el volumen de'], lon: ['longitud de', 'largo de', 'suma la longitud de'],
+    area: ['area de', 'superficie de'] };
 
-const casos = [
-    ['¿Cuántas columnas hay?', ({ r }) => n(r) === 4],
-    ['CUANTAS COLUNMAS AY EN EL NIVEL 1', ({ r }) => n(r) === 2],
-    ['cuantos muros por nivel', ({ r }) => celdas(r).join(';') === 'Nivel 1 | 1;Nivle 1 | 1;Nivel 2 | 1'],
-    // los tres muros: «Nivle 1» es el nivel 1 mal escrito y entra con él
-    ['AISLA LOS MUROS DEL NIVEL 1 Y NIVEL 2', ({ r }) => n(r) === 3 && r.aislar === true],
-    ['vigas de estrucutras', ({ r }) => n(r) === 2],
-    ['suma el volumen de las columnas', ({ r }) => /^Volumen \(.*\): 7 m³ en 4 elementos\.$/.test(r.texto)],
-    ['Volumen total por nivel', ({ r }) => celdas(r).includes('Nivel 1 | 4 | 3 m³') && celdas(r).includes('(sin valor) | 1 | 2 m³')],
-    ['Columnas con Marca vacía', ({ r }) => n(r) === 1],
-    ['MARCA VACIA', ({ r }) => n(r) === 2],
-    ['parametro vacio', ({ r }) => !!r.pide && r.pide.tipo === 'parametro'],
-    ['parametro vacio::Marca elegida', () => n(preguntar('parametro vacio', MARCA).r) === 2],
-    ['Elementos sin nivel por modelo y categoría', ({ r }) => n(r) === 1 && celdas(r)[0] === 'ST · Estructuras | Structural Columns | 1'],
-    ['SIN CODIGO DE PARTIDA', ({ r }) => n(r) === 2],
-    // «Nivle 1» frente a «Nivel 1», y «NIVEL 2» frente a «Nivel 2»
-    ['niveles mal escritos', ({ r }) => /^2 niveles escritos/.test(r.texto) && celdas(r).length === 4],
-    // Fallo visto en PQT8 local (8-dic): una categoría que el frente no tiene, o una palabra desconocida, NO cuenta el frente
-    ['cuantas tuberias ay', ({ r }) => n(r) === null && /no hay «tuberias»/.test(r.texto)],
-    ['CUANTAS ZAPATAS', ({ r }) => n(r) === null && /no hay «zapatas»/.test(r.texto)],
-    ['CUANTOS PERNOS', ({ r }) => n(r) === null && /No reconozco «pernos»/.test(r.texto)],
-    ['cuantos elementos hay', ({ r }) => n(r) === 10],
-    ['duplicados', ({ r }) => n(r) === 2 && /1 sitio con elementos duplicados: 2 elementos, 1 de más\./.test(r.texto)],
-];
+// ── Oráculo: sobre la verdad de cada fila ─────────────────────────────────────────────────────────────────────────
+const rotulo = new Map(agruparModelos(MODELOS).flatMap(g => g.modelos.map(m => [m.urn, g.rotulo])));
+const ESCRITURA = new Map(filas.map(f => [f, ctx.nivelDe(f) ?? '(sin valor)']));
+const archivo = new Map(MODELOS.map(m => [m.urn, m.name.replace(/\.rvt$/, '')]));
+const etiqueta = { nivel: f => ESCRITURA.get(f), modelo: f => archivo.get(f.source_urn), disciplina: f => rotulo.get(f.source_urn), categoria: f => f._v.cat };
+const oraculo = ({ cat, nivel, modelo, marcaVacia }) => filas.filter(f => (!cat || f._v.cat === cat) && (nivel === undefined || f._v.nivel === nivel)
+    && (!modelo || f._v.modelo === modelo) && (!marcaVacia || f._v.marcaVacia));
+const clavesDe = fs => new Set(fs.map(inventoryRowKey));
+const mismas = (a, b) => a.size === b.size && [...a].every(x => b.has(x));
+const numeroDe = texto => Number((/[\d,]+(?:\.\d+)?/.exec(texto)?.[0] || 'NaN').replace(/,/g, ''));
 
-let ok = 0;
-for (const [frase, comprobar] of casos) {
-    const real = frase.split('::')[0];
-    const res = preguntar(real);
-    const bien = (() => { try { return comprobar(res); } catch { return false; } })();
-    if (bien) ok++;
-    else console.log(`✗ «${frase}»\n   intento: ${JSON.stringify({ a: res.i.accion, c: res.i.condiciones.map(c => [c.propId, c.valores]), g: res.i.agruparPor, campo: res.i.campo, au: res.i.auditoria })}\n   respuesta: ${res.r.texto}\n   tabla: ${JSON.stringify(celdas(res.r))}`);
+// ── Generar ───────────────────────────────────────────────────────────────────────────────────────────────────────
+const casos = [];
+const nivelesConNinguno = [[undefined, ['']], ...Object.entries(NIVELES).map(([k, fs]) => [/^\d$/.test(k) ? Number(k) : k, fs])];
+const modelosConNinguno = [[null, ['']], ...Object.entries(MODELO)];
+for (const [cat, catForms] of Object.entries(CATEGORIAS)) for (const catForm of catForms) {
+    for (const [nivel, nivForms] of nivelesConNinguno) for (const nivForm of nivForms) {
+        for (const [modelo, modForms] of modelosConNinguno) for (const modForm of modForms) {
+            const filtros = [catForm, nivForm ? `del ${nivForm}` : '', modForm ? `de ${modForm}` : ''].filter(Boolean).join(' ');
+            const esperado = { cat, nivel, modelo };
+            for (const [g, grupos] of Object.entries(GRUPOS)) {
+                for (const v of CONTAR) casos.push({ frase: `${v} ${filtros} ${g}`, tipo: 'contar', esperado, grupos });
+                casos.push({ frase: `${AISLAR[casos.length % AISLAR.length]} ${filtros} ${g}`, tipo: 'aislar', esperado, grupos });
+                for (const [m, formas] of Object.entries(MEDIDAS)) casos.push({ frase: `${formas[casos.length % formas.length]} ${filtros} ${g}`, tipo: 'sumar', medida: m, esperado, grupos });
+            }
+            casos.push({ frase: `${filtros} con marca vacía`, tipo: 'marca', esperado: { ...esperado, marcaVacia: true }, grupos: [] });
+            casos.push({ frase: `MARCA VACIA EN ${filtros}`, tipo: 'marca', esperado: { ...esperado, marcaVacia: true }, grupos: [] });
+        }
+    }
 }
-console.log(`responder: ${ok}/${casos.length}`);
+// Muestra fija (cada k-ésimo) para que el banco tarde segundos, no minutos; siempre las mismas frases.
+const PASO = process.env.TODAS ? 1 : Math.max(1, Math.floor(casos.length / 6000));   // TODAS=1: las 180.000
+const muestra = casos.filter((_, i) => i % PASO === 0);
 
-// Piezas
-const piezas = [
-    ['nivel: «NIVEL 01» = «Nivel 1» = «Primer Nivel»', canonicoDeNivel('NIVEL 01') === canonicoDeNivel('Nivel 1') && canonicoDeNivel('Primer Nivel') === canonicoDeNivel('Nivel 1')],
-    ['nivel: «Nivel 1» ≠ «Nivel 2»', canonicoDeNivel('Nivel 1') !== canonicoDeNivel('Nivel 2')],
-    ['contexto: dos columnas de nivel', ctx.clavesNivel.join(',') === `${NIV},${NB}`],
-    ['contexto: partida', ctx.clavePartida === PART],
-    ['contexto: disciplina', ctx.valorDe(filas[0], '@modelo') === 'ST · Estructuras' && ctx.valorDe(filas[6], '@modelo') === 'AR · Arquitectura'],
-];
-let pk = 0;
-for (const [que, bien] of piezas) { if (bien) pk++; else console.log(`✗ ${que}`); }
-console.log(`piezas: ${pk}/${piezas.length}`);
-process.exitCode = ok === casos.length && pk === piezas.length ? 0 : 1;
+// ── Comprobar ─────────────────────────────────────────────────────────────────────────────────────────────────────
+let bien = 0, noEntiende = 0;
+const fallos = [];
+const caja = f => `c${f.dbId}`;
+for (const c of muestra) {
+    const i = entender(c.frase, vocab);
+    const r = responder(i, filas, ctx, { cajaDe: caja });
+    const error = (por) => fallos.push({ frase: c.frase, por, entendi: r.entendi, texto: r.texto, uso: i.uso?.filter(([, u]) => !u).map(([p]) => p) });
+    if (r.tipo !== 'cifra') {
+        if (r.tipo === 'duda') { noEntiende++; continue; }
+        error(`tipo ${r.tipo}`); continue;
+    }
+    if (i.dudas.length) { error('cifra con palabras sin usar'); continue; }
+    const oracFilas = oraculo(c.esperado);
+    if (!mismas(new Set(r.claves), clavesDe(oracFilas))) { error(`elementos ${r.claves.length} ≠ ${oracFilas.length}`); continue; }
+    if (c.tipo === 'sumar') {
+        const v = c.medida;
+        const conDato = oracFilas.filter(f => f._v[v] !== null);
+        const suma = conDato.reduce((s, f) => s + f._v[v], 0);
+        if (!conDato.length) { if (!/sin dato/.test(r.texto)) { error('suma sin datos'); continue; } }
+        else if (Math.abs(numeroDe(r.texto) - suma) > (suma >= 1000 ? 0.051 : 0.0051)) { error(`suma ${numeroDe(r.texto)} ≠ ${suma.toFixed(3)}`); continue; }
+    }
+    if (c.tipo === 'aislar' && r.aislar !== true) { error('no aísla'); continue; }
+    if (c.grupos.length) {
+        const esperadoTabla = new Map();
+        for (const f of oracFilas) { const k = c.grupos.map(g => etiqueta[g](f)).join('|'); esperadoTabla.set(k, (esperadoTabla.get(k) || 0) + 1); }
+        const real = new Map((r.tabla?.filas || []).map(x => [x.celdas.slice(0, c.grupos.length).join('|'), Number(x.celdas[c.grupos.length].replace(/,/g, ''))]));
+        const igual = real.size === esperadoTabla.size && [...esperadoTabla].every(([k, n]) => real.get(k) === n);
+        if (!igual) { error('tabla agrupada distinta'); continue; }
+    }
+    bien++;
+}
+
+// ── Palabras que sobran: nunca cifra ──────────────────────────────────────────────────────────────────────────────
+const SOBRAN = ['placas', 'rojas', 'grandes', '7', 'del bloque b', 'nuevas', 'que atraviesan vigas', 'de 4 pulgadas y media'];
+let sobraBien = 0;
+const sobraFallos = [];
+const inyectadas = muestra.filter((_, i) => i % 7 === 0).map((c, k) => {
+    const ps = c.frase.split(' ');
+    const pos = 1 + (k % Math.max(1, ps.length - 1));
+    return [...ps.slice(0, pos), SOBRAN[k % SOBRAN.length], ...ps.slice(pos)].join(' ');
+});
+for (const frase of inyectadas) {
+    const r = responder(entender(frase, vocab), filas, ctx, { cajaDe: caja });
+    if (r.tipo === 'cifra') sobraFallos.push({ frase, texto: r.texto, entendi: r.entendi }); else sobraBien++;
+}
+
+for (const f of fallos.slice(0, 15)) console.log('✗', JSON.stringify(f));
+for (const f of sobraFallos.slice(0, 10)) console.log('✗ SOBRA', JSON.stringify(f));
+console.log(JSON.stringify({ suite: 'preguntar.combinaciones', generadas: casos.length, probadas: muestra.length, correctas: bien,
+    noEntendidas: noEntiende, equivocadas: fallos.length, conPalabraQueSobra: `${sobraBien}/${inyectadas.length} sin cifra` }));
+process.exitCode = fallos.length || sobraFallos.length ? 1 : 0;

@@ -262,11 +262,13 @@ export function columnasQueFaltan(filas, claves) {
  * que faltan, modelo a modelo, las escribe en las filas (lib/columnasADemanda.js) y sube la revisión del inventario.
  * Devuelve cuántas filas se tocaron (0 si ya estaban todas, si el inventario no es estrecho o si nadie las tiene).
  * Las peticiones de un mismo inventario van de una en una: dos pantallas que piden lo mismo no lo bajan dos veces.
+ * Opciones (Preguntar, 8-dic-2026): `soloFilas(fila)` baja solo los modelos que tienen alguna fila que cumple (las
+ * demás quedan sin bajar, como cualquier columna a demanda); `alAvanzar(hechos, total)` tras cada modelo.
  */
-export function asegurarColumnas(filas, claves) {
+export function asegurarColumnas(filas, claves, { soloFilas = null, alAvanzar = null } = {}) {
     const e = estrechoDelInventario(filas);
     if (!e || !Array.isArray(claves) || !claves.length) return Promise.resolve(0);
-    const trabajo = (e.cola || Promise.resolve()).catch(() => {}).then(() => pedirColumnas(e, filas, claves));
+    const trabajo = (e.cola || Promise.resolve()).catch(() => {}).then(() => pedirColumnas(e, filas, claves, { soloFilas, alAvanzar }));
     e.cola = trabajo;
     return trabajo;
 }
@@ -277,17 +279,19 @@ export function asegurarColumnas(filas, claves) {
 // después se avisa del error (como antes).
 export const MODELOS_A_LA_VEZ = 6;
 
-async function pedirColumnas(e, filas, claves) {
+async function pedirColumnas(e, filas, claves, { soloFilas = null, alAvanzar = null } = {}) {
     const caja = await abrirCaja(e.cajas);
     let tocadas = 0;
     const escritas = new Set();
     const trabajos = e.bloques.map(b => ({ b, pedir: clavesAPedir(b.catalogo, b.cargadas, claves) }))
-        .filter(t => t.pedir.length);
-    let siguiente = 0, fallo = null;
+        .filter(t => t.pedir.length && (!soloFilas || filas.slice(t.b.desde, t.b.hasta).some(soloFilas)));
+    let siguiente = 0, hechos = 0, fallo = null;
+    alAvanzar?.(0, trabajos.length);
     const obrero = async () => {
         while (!fallo && siguiente < trabajos.length) {
             const t = trabajos[siguiente++];
             try { await columnasDeUnModelo(t); } catch (error) { fallo ??= error; }
+            alAvanzar?.(++hechos, trabajos.length);
         }
     };
     const columnasDeUnModelo = async ({ b, pedir }) => {

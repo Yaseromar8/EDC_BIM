@@ -174,6 +174,22 @@ caso('sin inventario estrecho no hace nada', (await asegurarColumnas(completo.ma
     caso('...pero lo que otro modelo ya trajo queda escrito', inv2.mappedData[3]['Datos::Marca'] === 'M3');
 }
 
+// ── Preguntar (8-dic-2026): solo los modelos con filas que interesan, y el avance modelo a modelo ───────────────────
+{
+    const s3 = servidor();
+    const inv = await cargar(s3, { estrecho: true });
+    const deA = new Set(inv.mappedData.slice(0, 25));
+    const avances = [];
+    await asegurarColumnas(inv.mappedData, ['Datos::Marca', 'Tubería::Diámetro'], { soloFilas: f => deA.has(f), alAvanzar: (h, t) => avances.push(`${h}/${t}`) });
+    const pedidas = s3.pedidas.filter(u => /vista=columnas/.test(u));
+    caso('soloFilas: se pide solo al modelo que tiene esas filas', pedidas.length === 1 && /AAAA/.test(pedidas[0]));
+    caso('soloFilas: sus filas la tienen; el otro modelo sigue sin bajar la suya', inv.mappedData[3]['Datos::Marca'] === 'M3'
+        && !('Tubería::Diámetro' in inv.mappedData[30]) && columnasSinBajar(inv.mappedData).has('Tubería::Diámetro'));
+    caso('alAvanzar: 0 de 1 y 1 de 1', avances.join() === '0/1,1/1');
+    await asegurarColumnas(inv.mappedData, ['Tubería::Diámetro']);
+    caso('después, sin soloFilas, se baja el resto', inv.mappedData[30]['Tubería::Diámetro'] === '5"');
+}
+
 // ── Filtros no se vacía mientras llega una propiedad nueva (2-dic-2026) ─────────────────────────────────────────────
 {
     const { mountFiltersRuntime } = await import('../src/lib/filterRuntimeBridge.js');

@@ -10,6 +10,8 @@ export function normalizar(s) {
         .replace(/[«»“”"]/g, ' " ')
         .replace(/[¿?¡!,;:()[\]{}]/g, ' ')
         .replace(/(\d)\s*(?:"|''|(?:pulgadas?|pulg|in)\b)/g, '$1 pulg')
+        .replace(/(\d)(mm|cm|m|ml|m2|m3|kg)\b/g, '$1 $2')                // «110mm» → «110 mm»
+        .replace(/(\d)\s*[°º]/g, '$1')                                     // «1°» → «1»
         .replace(/\s+/g, ' ')
         .trim();
 }
@@ -51,7 +53,7 @@ export function distancia(a, b, tope = 2) {
 }
 
 /** Cuántos errores de tipeo se perdonan según el largo: nada en palabras cortas (y nunca en números). */
-export const toleranciaDe = p => (/\d/.test(p) ? 0 : p.length <= 3 ? 0 : p.length <= 6 ? 1 : 2);
+export const toleranciaDe = p => (/\d/.test(p) ? 0 : p.length <= 4 ? 0 : p.length <= 6 ? 1 : 2);
 
 /**
  * ¿Es la palabra escrita `p` la palabra `q`? Devuelve el coste (0 = igual) o null si no lo es.

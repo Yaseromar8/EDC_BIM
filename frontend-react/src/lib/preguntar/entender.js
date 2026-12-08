@@ -1,30 +1,33 @@
-// PREGUNTAR · entender una frase (8-dic-2026, docs/visor/86, F0). SIN IA: reglas sobre las palabras del propio frente.
+// PREGUNTAR · entender (v2, 8-dic-2026, docs/visor/86 §8). UNA gramática y UN diccionario, sin IA.
 //
-// Lo que se reconoce sale del frente, no de una lista fija: los valores de las facetas de Filtros (categorías,
-// niveles…), las disciplinas de los modelos y los nombres de columna del catálogo. Encima, sinónimos escritos a mano
-// (sinonimos.js) y tolerancia a errores de tipeo (texto.js). Lo que no se reconoce se devuelve en `noEntendido`:
-// nunca se adivina.
+//   qué hacer   ver / aislar / ocultar / contar / sumar / colorear / revisar
+//   qué medir   cantidad, o la suma de una medida (longitud, área, volumen, peso o una columna numérica)
+//   filtros     categoría, nivel (con sus variantes), modelo o disciplina, columna con valor («diámetro 4 pulg»)
+//   agrupar     por nivel / modelo / categoría / una columna («por», «cada», «en cada», «según»)
+//   revisión    vacío, sin nivel, sin partida, duplicados, niveles mal escritos
 //
-//   entender('CUANTAS COLUNMAS HAY EN EL PISO 1', vocabulario) →
-//     { accion: 'contar', condiciones: [{ propId: 'Revit Category', valores: ['Columns', 'Structural Columns'] },
-//                                       { propId: 'Level', valores: ['Nivel 1'] }], … }
+// NADA SOBRA: cada palabra se usa en una de esas piezas o está en la lista cerrada de RELLENO. Lo que quede (una
+// palabra, un número, un verbo) va a `dudas`, y con dudas NO se responde con cifra. Interferencias, geometría y
+// normas van a `noPuedo`: se dice que no se calculan.
+//
+// Las palabras salen del diccionario (sinonimos.js), de los valores del propio frente (categorías, niveles,
+// disciplinas, columnas) y de los sinónimos que el usuario haya puesto para el frente. Tolerancia a errores de tipeo
+// (texto.js), salvo en números y en el relleno.
 
 import { normalizar, palabras, parecida } from './texto.js';
-import { GRUPOS_DE_CATEGORIAS, GRUPOS_DE_DISCIPLINAS, PALABRAS_DE_NIVEL, ORDENES } from './sinonimos.js';
+import {
+    GRUPOS_DE_CATEGORIAS, GRUPOS_DE_DISCIPLINAS, ORDENES, CANTIDAD, MEDIDAS, PALABRAS_DE_AGRUPAR, GRUPOS_DE_AGRUPAR,
+    REVISIONES, PALABRAS_DE_VACIO, NO_CALCULO, RELLENO, UNIDADES_DE_LONGITUD,
+} from './sinonimos.js';
+import { numeroDe, partesDeNivel, indiceDeNiveles, resolverNivel } from './niveles.js';
 
-const VACIAS = new Set(['el', 'la', 'los', 'las', 'lo', 'de', 'del', 'en', 'y', 'e', 'a', 'al', 'que', 'hay', 'con', 'un', 'una',
-    'unos', 'unas', 'me', 'mi', 'mis', 'se', 'su', 'sus', 'es', 'son', 'esta', 'estan', 'este', 'estos', 'esas', 'esos', 'tiene',
-    'tienen', 'tengo', 'dame', 'dime', 'quiero', 'ver', 'porfa', 'por favor', 'favor', 'pls', 'the', 'of', 'in', 'all', 'elementos',
-    'elemento', 'modelo', 'modelos', 'objetos', 'piezas', 'otra', 'vez', 'para', 'o', 'u', 'total', 'todos', 'todas',
-    'ay', 'ahy', 'hai', 'pon', 'poner', 'ponme', 'tambien', 'luego', 'despues']);
+const TRAMO = 5;   // palabras como mucho en un nombre (categoría, columna, nivel)
+const GENERICAS_DE_COLUMNA = new Set(['parametro', 'parametros', 'campo', 'campos', 'propiedad', 'propiedades', 'columna']);
+const NOMBRES_DE_MODELO = ['modelo', 'modelos', 'archivo', 'archivos', 'disciplina', 'disciplinas', 'especialidad', 'especialidades'];
+const RELLENO_COMPUESTO = ['por favor', 'en total', 'cada uno', 'cada una', 'modelo cargado', 'otra vez'];
+const FRASES_HECHAS = ['mostrarTodo', 'seleccionado', 'planta'];
 
-const ORDINALES = { primer: 1, primero: 1, primera: 1, segundo: 2, segunda: 2, tercer: 3, tercero: 3, tercera: 3, cuarto: 4,
-    cuarta: 4, quinto: 5, quinta: 5, sexto: 6, septimo: 7, octavo: 8, noveno: 9, decimo: 10, uno: 1, dos: 2, tres: 3,
-    cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10 };
-
-const numeroDe = p => (/^\d+$/.test(p) ? Number(p) : ORDINALES[p] ?? null);
-
-/** ¿Coinciden dos listas de palabras, una a una, con tolerancia? Devuelve el coste total o null. */
+/** ¿Coinciden dos listas de palabras, una a una, con tolerancia? Coste total o null. Los números, exactos. */
 function coinciden(escritas, forma) {
     if (escritas.length !== forma.length) return null;
     let coste = 0;
@@ -35,253 +38,314 @@ function coinciden(escritas, forma) {
     }
     return coste;
 }
+const formaDe = t => t.split(' ');
+const porLargo = lista => [...lista].sort((a, b) => b.length - a.length);
 
 /**
- * El vocabulario de un frente, para entender sus frases. Se arma una vez por frente (o cuando cambian las facetas).
+ * El vocabulario de un frente. Se arma una vez por frente (o al cambiar sus valores o sus sinónimos).
  * @param {object} p
- * @param {{propId:string, etiqueta?:string, tipo?:'categoria'|'nivel'|'modelo'|'otro', valores:string[]}[]} p.facetas
- * @param {string[]} [p.columnas] nombres de columna del catálogo («Grupo::Nombre»), para sumar, colorear y auditar.
+ * @param {{propId:string, valores:string[]}} [p.categoria]  valores de Categoría del frente
+ * @param {{propId:string, valores:string[]}} [p.nivel]      nombres de nivel del frente
+ * @param {{propId:string, valores:string[]}} [p.modelo]     rótulos de disciplina («ST · Estructuras»)
+ * @param {string[]} [p.columnas]                            columnas del catálogo («Grupo::Nombre»)
+ * @param {Object<string,string[]>} [p.sinonimos]            sinónimos del frente: palabra → valores de categoría
  */
-const PRIORIDAD_DE_FACETA = ['categoria', 'modelo', 'otro', 'nivel'];
-const GENERICAS = new Set(['parametro', 'parametros', 'campo', 'campos', 'propiedad', 'propiedades']);   // «columnas» no: es una categoría
-
-export function crearVocabulario({ facetas = [], columnas = [] } = {}) {
-    const entradas = [];   // { forma: string[], propId, valor, por }
-    const niveles = [];    // { propId, valor, numeros:Set<number>, forma }
-    for (const f of facetas) {
-        const tipo = f.tipo || 'otro';
-        for (const valor of f.valores || []) {
-            const forma = palabras(valor);
-            if (!forma.length) continue;
-            if (tipo === 'nivel') {
-                const numeros = new Set(forma.map(numeroDe).filter(n => n !== null));
-                niveles.push({ propId: f.propId, valor, numeros, forma });
-            }
-            // Valores de una sola letra o solo números no se reconocen sueltos: «1», «A» darían falsos aciertos.
-            if (forma.length === 1 && (forma[0].length < 3 || /^\d+$/.test(forma[0]))) continue;
-            entradas.push({ forma, propId: f.propId, valor, por: 'valor', tipo });
-            if (tipo === 'categoria' || tipo === 'otro') {
-                const norm = forma.join(' ');
-                for (const grupo of GRUPOS_DE_CATEGORIAS) {
-                    if (!grupo.some(t => t === norm || coinciden(forma, t.split(' ')) === 0)) continue;
-                    for (const t of grupo) if (t !== norm) entradas.push({ forma: t.split(' '), propId: f.propId, valor, por: 'sinonimo', tipo });
-                }
-            }
-            if (tipo === 'modelo') {
-                // «ST · Estructuras»: el código y el rótulo de la disciplina, y sus sinónimos.
-                for (const grupo of GRUPOS_DE_DISCIPLINAS) {
-                    if (!grupo.some(t => forma.includes(t) || forma.join(' ').includes(t))) continue;
-                    for (const t of grupo) entradas.push({ forma: t.split(' '), propId: f.propId, valor, por: 'sinonimo', tipo });
-                }
-            }
+export function crearVocabulario({ categoria = null, nivel = null, modelo = null, columnas = [], sinonimos = {} } = {}) {
+    const lex = new Map();   // «forma|rol» → { forma, rol, valores:Set, termino }
+    const poner = (forma, rol, valor, extra = {}) => {
+        const f = palabras(forma);
+        if (!f.length) return;
+        const k = `${f.join(' ')}|${rol}`;
+        if (!lex.has(k)) lex.set(k, { forma: f, rol, valores: new Set(), ...extra });
+        if (valor != null) lex.get(k).valores.add(valor);
+    };
+    // Categorías: el valor tal cual, sus sinónimos del diccionario y los del frente.
+    const cats = categoria?.valores || [];
+    for (const val of cats) {
+        poner(val, 'categoria', val);
+        for (const g of GRUPOS_DE_CATEGORIAS) {
+            if (!g.some(t => coinciden(palabras(val), formaDe(t)) === 0)) continue;
+            for (const t of g) poner(t, 'categoria', val);
         }
     }
+    for (const [palabra, valores] of Object.entries(sinonimos || {})) for (const val of valores) if (cats.includes(val)) poner(palabra, 'categoria', val, { delFrente: true });
+    // Formas del diccionario que este frente NO tiene: «no hay columnas», nunca una cifra.
+    const yaCategoria = new Set([...lex.values()].filter(e => e.rol === 'categoria').map(e => e.forma.join(' ')));
+    for (const g of GRUPOS_DE_CATEGORIAS) g.forEach((t, k) => { if (!yaCategoria.has(palabras(t).join(' '))) poner(t, 'ausente', null, { termino: t, ingles: k === 0 }); });
+    // Disciplinas: el código, el nombre y sus sinónimos.
+    for (const rotulo of modelo?.valores || []) {
+        poner(rotulo, 'modelo', rotulo);
+        const codigo = palabras(rotulo)[0];
+        for (const g of GRUPOS_DE_DISCIPLINAS) if (g[0] === codigo) for (const t of g) poner(t, 'modelo', rotulo);
+    }
+    const niveles = indiceDeNiveles(nivel?.valores || []);
     const cols = columnas.map(clave => {
         const nombre = String(clave).includes('::') ? String(clave).split('::').slice(1).join('::') : String(clave);
-        return { clave, forma: palabras(nombre), formaCompleta: palabras(String(clave).replace('::', ' ')) };
+        return { clave, forma: palabras(nombre), completa: palabras(String(clave).replace('::', ' ')) };
     }).filter(c => c.forma.length);
-    const nivelPropId = facetas.find(f => f.tipo === 'nivel')?.propId ?? null;
-    return { entradas, niveles, columnas: cols, nivelPropId, facetas };
-}
-
-/** Busca una frase hecha (de ORDENES) dentro de las palabras, con tolerancia. Devuelve [inicio, fin) o null. */
-function buscarFrase(ps, usada, frase) {
-    const f = frase.split(' ');
-    for (let i = 0; i + f.length <= ps.length; i++) {
-        if (usada.slice(i, i + f.length).some(Boolean)) continue;
-        if (coinciden(ps.slice(i, i + f.length), f) !== null) return [i, i + f.length];
-    }
-    return null;
-}
-
-/** Una columna del catálogo nombrada en `ps` desde `desde` (la más larga y exacta). */
-function buscarColumna(ps, usada, vocab, desde = 0) {
-    let mejor = null;
-    for (const c of vocab.columnas) {
-        for (const forma of [c.formaCompleta, c.forma]) {
-            for (let i = desde; i + forma.length <= ps.length; i++) {
-                if (usada.slice(i, i + forma.length).some(Boolean)) continue;
-                const coste = coinciden(ps.slice(i, i + forma.length), forma);
-                if (coste === null) continue;
-                const puntos = forma.length * 10 - coste;
-                if (!mejor || puntos > mejor.puntos) mejor = { clave: c.clave, i, j: i + forma.length, puntos, coste };
-            }
-        }
-    }
-    return mejor;
+    return { lex: [...lex.values()].map(e => ({ ...e, valores: [...e.valores] })), niveles, columnas: cols,
+        categorias: cats, propIds: { categoria: categoria?.propId ?? null, nivel: nivel?.propId ?? '@nivel', modelo: modelo?.propId ?? '@modelo' } };
 }
 
 /**
- * Entiende una frase. Nunca lanza: lo que no reconoce va a `noEntendido`.
- * @returns {{accion:string, condiciones:{propId:string, valores:string[], escrito:string, por:string}[], agruparPor:string|null,
- *   campo:string|null, auditoria:null|{tipo:string, parametro?:string|null}, noEntendido:string[], frase:string}}
+ * Entiende una frase. Nunca lanza.
+ * @param {string} frase
+ * @param {object} v  vocabulario de crearVocabulario
+ * @param {{ignorar?: string[]}} [op]  palabras que el usuario pidió no tener en cuenta («Responder sin «placas»»)
  */
-export function entender(frase, vocab) {
+export function entender(frase, v = crearVocabulario(), { ignorar = [] } = {}) {
     const ps = palabras(frase);
-    const usada = ps.map(() => false);
-    const marcar = (i, j) => { for (let k = i; k < j; k++) usada[k] = true; };
-    const r = { accion: null, condiciones: [], agruparPor: null, campo: null, auditoria: null, noEntendido: [], frase: normalizar(frase) };
-    const v = vocab || crearVocabulario();
+    const uso = ps.map(() => null);
+    const libre = (i, j) => i >= 0 && j <= ps.length && i < j && uso.slice(i, j).every(u => u === null);
+    const marcar = (i, j, rol) => { for (let k = i; k < j; k++) uso[k] = rol; };
+    /** Primer tramo libre que coincide con una frase hecha, desde `desde`. [i, j) o null. */
+    const buscar = (texto, desde = 0) => {
+        const f = formaDe(texto);
+        for (let i = desde; i + f.length <= ps.length; i++) if (libre(i, i + f.length) && coinciden(ps.slice(i, i + f.length), f) !== null) return [i, i + f.length];
+        return null;
+    };
+    const buscarTodas = (texto, fn) => { let h; let desde = 0; while ((h = buscar(texto, desde))) { fn(h); desde = h[1]; } };
+    /** La columna más larga que empieza en `pos` (o que termina en `pos` si `alFinal`). { clave, i, j } o null. */
+    const columnaEn = (pos, alFinal = false) => {
+        let mejor = null;
+        for (const c of v.columnas) for (const f of [c.completa, c.forma]) {
+            const i = alFinal ? pos - f.length : pos, j = i + f.length;
+            if (!libre(i, j)) continue;
+            const coste = coinciden(ps.slice(i, j), f);
+            if (coste === null) continue;
+            if (!mejor || f.length > mejor.j - mejor.i || (f.length === mejor.j - mejor.i && coste < mejor.coste)) mejor = { clave: c.clave, i, j, coste };
+        }
+        return mejor;
+    };
 
-    // 1 · Auditorías (antes que todo: «sin nivel» no es «nivel»).
-    const aud = [
-        ['nivelesMal', ['niveles repetidos', 'niveles duplicados', 'niveles mal escritos', 'nivel mal escrito', 'niveles mal',
-            'nombres de nivel', 'niveles con nombre repetido', 'niveles iguales']],
-        ['sinNivel', ['sin nivel', 'no tienen nivel', 'sin level', 'nivel vacio']],
-        ['sinPartida', ['sin partida', 'sin codigo de partida', 'sin codigo', 'sin partidas', 'partida vacia', 'codigo vacio']],
-        ['duplicados', ['duplicados', 'elementos duplicados', 'repetidos', 'elementos repetidos', 'superpuestos', 'duplicadas']],
-    ];
-    for (const [tipo, frases] of aud) {
-        for (const f of frases) { const h = buscarFrase(ps, usada, f); if (h) { marcar(...h); r.auditoria = { tipo }; break; } }
-        if (r.auditoria) break;
+    const r = {
+        frase: normalizar(frase), accion: null, tambien: [], medida: null, filtros: [], grupos: [], contarGrupos: false,
+        revision: null, ausentes: [], noPuedo: [], dudas: [], ignoradas: [],
+    };
+    const verbos = [];
+
+    // 0 · Lo que el usuario pidió no tener en cuenta.
+    const aIgnorar = new Set(ignorar.flatMap(x => palabras(x)));
+    ps.forEach((p, i) => { if (aIgnorar.has(p)) { uso[i] = 'ignorada'; r.ignoradas.push(p); } });
+
+    // 1 · Lo que no se calcula: interferencias, geometría, normas, costos.
+    //     Palabras cortas, exactas: con tolerancia «cuenta» pasaba por «cuesta» y una cuenta acababa en «no lo calculo».
+    for (const [tema, lista] of NO_CALCULO) for (const t of porLargo(lista)) buscarTodas(t, h => {
+        if (ps.slice(...h).some((p, k) => formaDe(t)[k].length < 7 && p !== formaDe(t)[k])) return;
+        if (v.columnas.some(c => coinciden(ps.slice(...h), c.forma) === 0)) return;   // «Pendiente» de una tubería es su columna
+        marcar(...h, 'noPuedo'); r.noPuedo.push({ tema, escrito: ps.slice(...h).join(' ') });
+    });
+
+    // 2 · Órdenes de frase hecha que llevan palabras comunes («muestra todo», «vista en planta», «seleccionado»).
+    for (const o of ORDENES.filter(o => FRASES_HECHAS.includes(o.accion))) {
+        for (const f of porLargo(o.frases)) buscarTodas(f, h => { marcar(...h, 'accion'); verbos.push(o.accion); });
     }
-    if (!r.auditoria) {
-        // «parámetro vacío»: «<columna> vacío», «vacío <columna>», «sin <columna>», «sin llenar <columna>».
-        for (const f of ['vacios', 'vacias', 'vacio', 'vacia', 'en blanco', 'sin llenar', 'sin dato', 'sin datos', 'sin valor', 'sin']) {
-            const h = buscarFrase(ps, usada, f);
+
+    // 3 · Revisiones.
+    for (const [tipo, frases] of REVISIONES) {
+        if (r.revision) break;
+        for (const f of porLargo(frases)) { const h = buscar(f); if (h) { marcar(...h, 'revision'); r.revision = { tipo, parametro: null }; break; } }
+    }
+    if (!r.revision) {
+        // «marca vacía», «con la marca vacía», «marca está vacía», «vacío en marca», «sin marca», «parámetro vacío».
+        for (const f of porLargo(PALABRAS_DE_VACIO)) {
+            const h = buscar(f);
             if (!h) continue;
-            marcar(...h);
-            // «parámetro vacío» sin decir cuál: se pregunta. «parametro» no es la columna «Perímetro» (PQT8, 8-dic).
-            ps.forEach((p, k) => { if (GENERICAS.has(p)) usada[k] = true; });
-            const col = buscarColumna(ps, usada, v);
-            if (col) marcar(col.i, col.j);
-            r.auditoria = { tipo: 'vacio', parametro: col?.clave ?? null };
+            let col = columnaEn(h[0], true);
+            let antes = h[0];
+            while (!col && antes > 0 && ['esta', 'estan', 'es', 'son'].includes(ps[antes - 1]) && uso[antes - 1] === null) { antes--; col = columnaEn(antes, true); }
+            let j = h[1];
+            while (!col && j < ps.length && ['el', 'la', 'los', 'las', 'de', 'del', 'en', 'su', 'sus'].includes(ps[j])) j++;
+            if (!col) col = columnaEn(j);
+            const generica = col ? -1 : GENERICAS_DE_COLUMNA.has(ps[h[0] - 1]) ? h[0] - 1 : GENERICAS_DE_COLUMNA.has(ps[j]) ? j : -1;
+            if (!col && generica < 0 && ['sin', 'no tiene', 'no tienen'].includes(f)) continue;   // «sin» suelto: no es revisión
+            marcar(Math.min(h[0], antes), h[1], 'revision');
+            if (col) marcar(col.i, col.j, 'revision');
+            if (generica >= 0) marcar(generica, generica + 1, 'revision');
+            r.revision = { tipo: 'vacio', parametro: col?.clave ?? null };
             break;
         }
     }
-    if (r.auditoria) r.accion = 'auditar';
 
-    // 2 · «por nivel», «por categoría», «por modelo»: cómo agrupar la respuesta.
-    // Se puede agrupar por más de una («por modelo y categoría»): la primera manda, las demás van a `agruparTambien`.
-    r.agruparTambien = [];
-    const POR = [['nivel', ['nivel', 'niveles', 'piso', 'pisos', 'planta']], ['categoria', ['categoria', 'categorias', 'tipo de elemento']],
-        ['modelo', ['modelo', 'modelos', 'archivo', 'disciplina']]];
-    const agrupar = que => { if (!r.agruparPor) r.agruparPor = que; else if (r.agruparPor !== que && !r.agruparTambien.includes(que)) r.agruparTambien.push(que); };
-    for (const [que, nombres] of POR) {
-        for (const n of nombres) { const h = buscarFrase(ps, usada, `por ${n}`); if (h) { marcar(...h); agrupar(que); break; } }
-    }
-    if (r.agruparPor) for (const [que, nombres] of POR) {   // «… por modelo y categoría»
-        for (const n of nombres) { const h = buscarFrase(ps, usada, `y ${n}`); if (h && !/^\d/.test(ps[h[1]] || '')) { marcar(...h); agrupar(que); break; } }
-    }
-
-    // 3 · La orden.
-    // Puede haber más de una («muestra todo y pon la vista en planta»): la primera de la lista manda, las demás van a
-    // `tambien`, en el orden de ORDENES.
-    r.tambien = [];
-    const deSumar = new Set();   // «volumen total»: la orden se lleva «volumen», que también es el campo
-    for (const o of ORDENES) {
-        for (const f of o.frases) {
-            const h = buscarFrase(ps, usada, f);
-            if (!h) continue;
-            marcar(...h);
-            if (o.accion === 'sumar') for (let k = h[0]; k < h[1]; k++) deSumar.add(k);
-            if (!r.accion) r.accion = o.accion; else if (r.accion !== o.accion && !r.tambien.includes(o.accion)) r.tambien.push(o.accion);
+    // 4 · Agrupar: «por nivel», «en cada modelo», «por modelo y categoría», «por marca»; «cuántos modelos».
+    const agrupar = g => { if (!r.grupos.some(x => x.tipo === g.tipo && x.clave === g.clave)) r.grupos.push(g.tipo === 'campo' ? { tipo: 'campo', clave: g.clave } : { tipo: g.tipo }); };
+    const grupoEn = (i) => {
+        for (const [tipo, nombres] of GRUPOS_DE_AGRUPAR) for (const n of nombres) {
+            const f = formaDe(n);
+            if (libre(i, i + f.length) && coinciden(ps.slice(i, i + f.length), f) !== null) return { tipo, i, j: i + f.length };
         }
-    }
-
-    // 4 · Sumar / colorear: el campo (una columna del catálogo).
-    if (r.accion === 'sumar' || r.accion === 'colorear') {
-        // Primero las medidas (longitud, área, volumen), que se resuelven contra el catálogo: «Cotas::Área» si existe.
-        for (const [clave, alias] of [['longitud', ['longitud', 'largo', 'metros lineales', 'ml', 'length']],
-            ['area', ['area', 'superficie', 'm2', 'metros cuadrados']], ['volumen', ['volumen', 'm3', 'metros cubicos', 'volume']]]) {
-            const libre = usada.map((u, k) => u && !deSumar.has(k));
-            for (const a of alias) {
-                const h = buscarFrase(ps, libre, a);
-                if (!h) continue;
-                marcar(...h);
-                const enCatalogo = v.columnas.filter(c => c.forma.length === 1 && parecida(c.forma[0], clave) === 0);
-                const preferida = enCatalogo.find(c => /^(cotas|dimensions|dimensiones)::/i.test(c.clave)) || enCatalogo[0];
-                r.campo = preferida ? preferida.clave : `@${clave}`;
-                break;
+        const col = columnaEn(i);
+        return col ? { tipo: 'campo', clave: col.clave, i: col.i, j: col.j } : null;
+    };
+    for (const pal of PALABRAS_DE_AGRUPAR) {
+        buscarTodas(pal, h => {
+            let k = h[1];
+            while (k < ps.length && ['el', 'la', 'los', 'las', 'su', 'sus'].includes(ps[k]) && uso[k] === null) k++;
+            const g = grupoEn(k);
+            if (!g) return;
+            marcar(h[0], g.j, 'grupo'); agrupar(g);
+            let n = g.j;   // «… y categoría», «…, modelo y categoría»
+            while (n < ps.length && ['y', 'e'].includes(ps[n]) && uso[n] === null) {
+                const otro = grupoEn(n + 1);
+                if (!otro) break;
+                marcar(n, otro.j, 'grupo'); agrupar(otro); n = otro.j;
             }
-            if (r.campo) break;
-        }
-        if (!r.campo) {
-            // Cualquier otra columna, salvo una palabra de nivel seguida de un número («nivel 2» es un filtro).
-            const col = buscarColumna(ps, usada, v);
-            const esNivel = col && PALABRAS_DE_NIVEL.includes(ps[col.i]) && numeroDe(ps[col.j] || '') !== null;
-            if (col && !esNivel) { marcar(col.i, col.j); r.campo = col.clave; }
-        }
+        });
     }
+    ps.forEach((p, i) => {   // «cuántos modelos (hay)», «cuántos niveles»: contar los grupos
+        if (!['cuantos', 'cuantas'].includes(p) || i + 1 >= ps.length || uso[i + 1] !== null) return;
+        const g = grupoEn(i + 1);
+        if (!g || g.tipo === 'campo') return;
+        marcar(g.i, g.j, 'grupo'); agrupar(g); r.contarGrupos = true;
+    });
 
-    // 5 · Niveles: «nivel 3», «piso 1», «N2», «primer nivel», «3er piso».
-    const añadir = (propId, valor, escrito, por) => {
-        let c = r.condiciones.find(x => x.propId === propId);
-        if (!c) r.condiciones.push(c = { propId, valores: [], escrito: '', por });
-        if (!c.valores.includes(valor)) c.valores.push(valor);
-        c.escrito = c.escrito ? `${c.escrito} · ${escrito}` : escrito;
-        if (por !== 'valor') c.por = por;
+    // 5 · Niveles: «nivel 1», «NIVLE 1», «primer nivel», «3er piso», «n2», «nivel sótano», «sótano 1», «niveles 1 y 2».
+    const filtrarNivel = (valores, escrito) => {
+        let f = r.filtros.find(x => x.tipo === 'nivel');
+        if (!f) r.filtros.push(f = { tipo: 'nivel', propId: v.propIds.nivel, valores: [], escrito: [], noEncontrado: [] });
+        if (valores.length) { for (const x of valores) if (!f.valores.includes(x)) f.valores.push(x); }
+        else f.noEncontrado.push(escrito);
+        f.escrito.push(escrito);
     };
     for (let i = 0; i < ps.length; i++) {
-        if (usada[i]) continue;
-        let n = null, j = i;
-        const m = /^(?:n|nv|nivel|piso|p|lvl|l)(\d+)$/.exec(ps[i]);                 // «n2», «nivel3»
-        const ord = /^(\d+)(?:er|ro|do|to|vo|no|mo|°|º)$/.exec(ps[i]);              // «3er», «1ro»
-        if (m) { n = Number(m[1]); j = i + 1; }
-        else if (PALABRAS_DE_NIVEL.some(w => parecida(ps[i], w) === 0) && i + 1 < ps.length && numeroDe(ps[i + 1]) !== null) {
-            n = numeroDe(ps[i + 1]); j = i + 2;
-        } else if ((ord || ORDINALES[ps[i]] && !/^\d/.test(ps[i])) && i + 1 < ps.length && PALABRAS_DE_NIVEL.some(w => parecida(ps[i + 1], w) === 0)) {
-            n = ord ? Number(ord[1]) : ORDINALES[ps[i]]; j = i + 2;
+        if (uso[i] !== null) continue;
+        for (let largo = Math.min(4, ps.length - i); largo >= 1; largo--) {
+            if (!libre(i, i + largo)) continue;
+            const tramo = ps.slice(i, i + largo);
+            const partes = partesDeNivel(tramo);
+            if (!partes.generico) continue;                                        // hace falta «nivel», «piso», «n2»…
+            if (!partes.numeros.length && !partes.palabras.length) continue;
+            if (partes.numeros.length > 1 || partes.palabras.some(p => RELLENO.has(p) || p === 'y')) continue;
+            const valores = resolverNivel(partes, v.niveles);
+            if (!valores.length && partes.palabras.length) continue;              // «nivel techo» que no existe: más corto
+            marcar(i, i + largo, 'nivel'); filtrarNivel(valores, tramo.join(' '));
+            let k = i + largo;   // «niveles 1 y 2», «nivel 1, 2 y 3»
+            while (k + 1 < ps.length && ['y', 'e', 'o'].includes(ps[k]) && numeroDe(ps[k + 1]) !== null && uso[k] === null && uso[k + 1] === null) {
+                const otro = { ...partes, numeros: [numeroDe(ps[k + 1])] };
+                marcar(k, k + 2, 'nivel'); filtrarNivel(resolverNivel(otro, v.niveles), `${tramo.filter(p => numeroDe(p) === null).join(' ')} ${ps[k + 1]}`.trim()); k += 2;
+            }
+            break;
         }
-        if (n === null || !v.niveles.length) continue;
-        // «nivel 1» no es «Sótano 1»: los sótanos y la azotea solo si se nombran.
-        const escritoSotano = ps.slice(i, j).some(p => parecida(p, 'sotano') === 0 || parecida(p, 'azotea') === 0);
-        const candidatos = v.niveles.filter(x => x.numeros.has(n)
-            && (escritoSotano ? x.forma.some(p => parecida(p, 'sotano') === 0 || parecida(p, 'azotea') === 0)
-                : !x.forma.some(p => parecida(p, 'sotano') === 0 || parecida(p, 'azotea') === 0)));
-        if (!candidatos.length) continue;
-        for (const x of candidatos) añadir(x.propId, x.valor, ps.slice(i, j).join(' '), 'nivel');
-        marcar(i, j);
     }
 
-    // 6 · Valores de las facetas (categorías, disciplinas, otros), del tramo más largo al más corto.
-    for (let largo = 4; largo >= 1; largo--) {
+    // 6 · Columna con valor («diámetro 4 pulgadas», «marca c-1») y medida suelta («de 4 pulgadas», «110 mm»).
+    for (let i = 0; i < ps.length; i++) {
+        if (uso[i] !== null || !/^\d+([.,]\d+)?$/.test(ps[i])) continue;
+        const n = Number(ps[i].replace(',', '.'));
+        const unidad = i + 1 < ps.length && uso[i + 1] === null && ps[i + 1] in UNIDADES_DE_LONGITUD ? ps[i + 1] : null;
+        let k = i;
+        while (k > 0 && ['de', 'del', '=', 'igual', 'a', 'es'].includes(ps[k - 1]) && uso[k - 1] === null) k--;
+        let col = columnaEn(k, true);
+        // «volumen de 7 vigas»: una columna que es una medida, con un número sin unidad ni «=»/«igual a», no es un filtro.
+        const comparador = ps.slice(col ? col.j : i, i).some(p => ['=', 'igual', 'es'].includes(p));
+        if (col && !unidad && !comparador && col.j - col.i === 1 && MEDIDAS.some(m => m.formas.includes(ps[col.i]) || parecida(ps[col.i], m.alias) === 0)) col = null;
+        const fin = unidad ? i + 2 : i + 1;
+        if (col) { marcar(col.i, fin, 'filtro'); r.filtros.push({ tipo: 'valor', clave: col.clave, num: n, unidad, escrito: ps.slice(col.i, fin).join(' ') }); }
+        else if (unidad) { marcar(i, fin, 'filtro'); r.filtros.push({ tipo: 'medida', num: n, unidad, escrito: ps.slice(i, fin).join(' ') }); }
+    }
+    for (let i = 0; i < ps.length; i++) {   // «marca c-1», «código 06.02.01»: un código con dígito y guion o punto tras una columna
+        if (uso[i] !== null || !/\d/.test(ps[i]) || !/[-.]/.test(ps[i])) continue;
+        const col = columnaEn(i, true);
+        if (col) { marcar(col.i, i + 1, 'filtro'); r.filtros.push({ tipo: 'valor', clave: col.clave, texto: ps[i], escrito: ps.slice(col.i, i + 1).join(' ') }); }
+    }
+
+    // 7 · Qué medir: una medida (longitud, área, volumen, peso) o la cantidad.
+    for (const { alias, formas } of MEDIDAS) {
+        if (r.medida) break;
+        for (const f of porLargo(formas)) {
+            const h = buscar(f);
+            if (!h || coinciden(ps.slice(...h), formaDe(f)) > 1) continue;   // «columns» no es «volumen» (2 cambios)
+            marcar(...h, 'medida');
+            const candidatas = v.columnas.filter(c => c.forma.length === 1 && parecida(c.forma[0], alias) === 0);
+            const elegida = candidatas.find(c => /^(cotas|dimensions|dimensiones)::/i.test(c.clave)) || candidatas[0];
+            r.medida = { tipo: 'campo', alias, clave: elegida?.clave ?? null };
+            break;
+        }
+    }
+    for (const f of porLargo(CANTIDAD)) buscarTodas(f, h => { marcar(...h, 'medida'); if (!r.medida) r.medida = { tipo: 'cantidad' }; });
+
+    // 8 · Qué hacer: los verbos.
+    for (const o of ORDENES) {
+        if (FRASES_HECHAS.includes(o.accion)) continue;
+        for (const f of porLargo(o.frases)) buscarTodas(f, h => { marcar(...h, 'accion'); verbos.push(o.accion); });
+    }
+
+    // 9 · Nombres: categorías, disciplinas, niveles por su nombre, y categorías que el frente no tiene.
+    const PRIORIDAD = { categoria: 0, modelo: 1, nivelNombrado: 2, ausente: 3 };
+    const entradasNivel = v.niveles.nombres.filter(x => x.partes.palabras.length && !x.partes.numeros.length)
+        .map(x => ({ forma: x.partes.palabras, rol: 'nivelNombrado', valores: resolverNivel(x.partes, v.niveles) }));
+    const entradas = [...v.lex, ...entradasNivel];
+    for (let largo = TRAMO; largo >= 1; largo--) {
         for (let i = 0; i + largo <= ps.length; i++) {
-            if (usada.slice(i, i + largo).some(Boolean)) continue;
+            if (!libre(i, i + largo)) continue;
             const tramo = ps.slice(i, i + largo);
-            if (largo === 1 && VACIAS.has(tramo[0])) continue;
+            if (largo === 1 && RELLENO.has(tramo[0])) continue;
             let mejor = null;
-            const aciertos = [];
-            for (const e of v.entradas) {
+            for (const e of entradas) {
                 if (e.forma.length !== largo) continue;
                 const coste = coinciden(tramo, e.forma);
                 if (coste === null) continue;
-                if (mejor === null || coste < mejor) { mejor = coste; aciertos.length = 0; }
-                if (coste === mejor) aciertos.push(e);
+                const p = PRIORIDAD[e.rol];
+                if (!mejor || coste < mejor.coste || (coste === mejor.coste && p < mejor.p)) mejor = { coste, p, rol: e.rol, lista: [e] };
+                else if (coste === mejor.coste && p === mejor.p) mejor.lista.push(e);
             }
-            if (!aciertos.length) continue;
-            // Una palabra, una sola faceta: «tuberías» es la categoría aunque haya un nivel llamado «Tuberia»
-            // (PQT8, 8-dic). Dentro de la faceta elegida sí valen varios valores («columnas» = las dos categorías).
-            // Salvo que delante diga «nivel»: «el nivel tuberia» es el nivel.
-            const trasNivel = i > 0 && PALABRAS_DE_NIVEL.some(w => parecida(ps[i - 1], w) === 0) && aciertos.some(e => e.tipo === 'nivel');
-            if (trasNivel) marcar(i - 1, i);
-            const tipoElegido = trasNivel ? 'nivel' : PRIORIDAD_DE_FACETA.find(t => aciertos.some(e => e.tipo === t)) ?? aciertos[0].tipo;
-            for (const e of aciertos.filter(x => x.tipo === tipoElegido)) añadir(e.propId, e.valor, tramo.join(' '), mejor === 0 ? e.por : 'parecido');
-            marcar(i, i + largo);
+            if (!mejor) continue;
+            const escrito = tramo.join(' ');
+            marcar(i, i + largo, mejor.rol);
+            if (mejor.rol === 'ausente') { const t = (mejor.lista.find(e => !e.ingles) || mejor.lista[0]).termino;   // «columas» → «columnas», no «columns»
+                if (!r.ausentes.includes(t)) r.ausentes.push(t); continue; }
+            if (mejor.rol === 'nivelNombrado') { filtrarNivel([...new Set(mejor.lista.flatMap(e => e.valores))], escrito); continue; }
+            const tipo = mejor.rol;
+            let f = r.filtros.find(x => x.tipo === tipo);
+            if (!f) r.filtros.push(f = { tipo, propId: v.propIds[tipo], valores: [], escrito: [] });
+            for (const e of mejor.lista) for (const x of e.valores) if (!f.valores.includes(x)) f.valores.push(x);
+            f.escrito.push(escrito);
+            if (mejor.lista.some(e => e.delFrente)) f.delFrente = true;
+            if (tipo === 'modelo') {   // «los modelos de estructuras»: «modelos» va con la disciplina
+                let k = i - 1;
+                while (k >= 0 && ['de', 'del', 'los', 'las', 'el', 'la'].includes(ps[k]) && uso[k] === null) k--;
+                if (k >= 0 && uso[k] === null && NOMBRES_DE_MODELO.some(n => parecida(ps[k], n) === 0)) marcar(k, k + 1, 'modelo');
+            }
         }
     }
 
-    // 6b · Una categoría que se reconoce pero que este frente NO tiene («columnas» donde no hay columnas): se dice que
-    // no hay, en vez de contar el frente entero como si la palabra no estuviera (PQT8, 8-dic).
-    r.ausentes = [];
-    for (let largo = 3; largo >= 1; largo--) {
-        for (let i = 0; i + largo <= ps.length; i++) {
-            if (usada.slice(i, i + largo).some(Boolean)) continue;
-            const tramo = ps.slice(i, i + largo);
-            if (largo === 1 && VACIAS.has(tramo[0])) continue;
-            let termino = null, menor = Infinity;   // el más parecido, bien escrito: «colunmas» → «columnas»
-            for (const g of GRUPOS_DE_CATEGORIAS) for (const t of g) {
-                const c = coinciden(tramo, t.split(' '));
-                if (c !== null && c < menor) { menor = c; termino = t; }
-            }
-            if (!termino) continue;
-            r.ausentes.push(termino);
-            marcar(i, i + largo);
+    // 10 · Una columna suelta es el campo cuando se suma o se colorea («suma el peso de barra»).
+    if ((verbos.includes('sumar') || verbos.includes('colorear')) && !r.medida?.clave) {
+        for (let i = 0; i < ps.length && !r.medida?.clave; i++) {
+            const col = uso[i] === null ? columnaEn(i) : null;
+            if (col) { marcar(col.i, col.j, 'medida'); r.medida = { tipo: 'campo', alias: null, clave: col.clave }; }
         }
     }
 
-    // 7 · Lo que sobra y no es una palabra vacía: se dice.
-    r.noEntendido = ps.filter((p, i) => !usada[i] && !VACIAS.has(p) && !/^\d+$/.test(p));
-    if (!r.accion) r.accion = r.condiciones.length ? 'aislar' : (r.noEntendido.length ? 'nada' : 'nada');
+    // 11 · Relleno: la lista cerrada, sin tolerancia.
+    for (const f of RELLENO_COMPUESTO) buscarTodas(f, h => marcar(...h, 'relleno'));
+    ps.forEach((p, i) => { if (uso[i] === null && (RELLENO.has(p) || p === 'por' || p === 'cada')) uso[i] = 'relleno'; });
+
+    // 12 · Lo que sobra son dudas: tramos seguidos de palabras sin usar.
+    for (let i = 0; i < ps.length; i++) {
+        if (uso[i] !== null) continue;
+        let j = i;
+        while (j < ps.length && uso[j] === null) j++;
+        r.dudas.push({ escrito: ps.slice(i, j).join(' '), numero: ps.slice(i, j).some(p => /\d/.test(p)) });
+        i = j;
+    }
+
+    // La acción.
+    const orden = ORDENES.map(o => o.accion);
+    const unicos = [...new Set(verbos)].sort((a, b) => orden.indexOf(a) - orden.indexOf(b));
+    let accion = unicos[0] ?? null;
+    let tambien = unicos.slice(1);
+    if (r.revision) { if (accion && accion !== 'revisar') tambien.unshift(accion); accion = 'revisar'; }
+    else if (r.medida?.tipo === 'campo' && (accion === null || ['contar', 'aislar', 'revisar'].includes(accion))) {
+        if (accion === 'aislar') tambien.unshift('aislar');
+        accion = 'sumar';
+    } else if (accion === 'sumar' && !r.medida) r.medida = { tipo: 'campo', alias: null, clave: null };
+    if (accion === 'revisar' && !r.revision) accion = null;
+    if (accion === 'aislar' && tambien.includes('contar')) { accion = 'contar'; tambien.unshift('aislar'); }
+    if (!accion && (r.filtros.length || r.grupos.length || r.medida || r.ausentes.length)) accion = 'contar';
+    tambien = [...new Set(tambien)].filter(x => x !== accion && !(accion === 'sumar' && x === 'contar') && !(accion === 'revisar' && x === 'contar'));
+    r.tambien = tambien;
+    r.accion = r.noPuedo.length ? 'noPuedo' : (accion ?? 'nada');
+    r.uso = ps.map((p, i) => [p, uso[i]]);
     return r;
 }
