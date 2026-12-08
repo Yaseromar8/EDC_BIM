@@ -3,6 +3,7 @@ import { createFilterVisualDriver } from './filterVisualDriver.js';
 import { inventoryRevision } from './inventoryIdentity.js';
 import { crearFotoDeRosetta } from './fotoDeRosetta.js';
 import { tramosDelInventario, columnasQueFaltan, asegurarColumnas } from './inventarioPorModelo.js';
+import { _safeUrn } from '../aps/utils/model.js';
 
 export function mountFiltersRuntime({ host, viewer, getIntent, models, ready }) {
     let controller, snapshotRows, sourceRows, sourceRevision, disposed=false;
@@ -144,7 +145,53 @@ export function mountFiltersRuntime({ host, viewer, getIntent, models, ready }) 
         controller.cancel();driver.resetBase();driver.cancelColors(true);
         request({filterSelections:{},filterColors:{}});
     };
+    // RESALTAR AL PASAR EL RATÓN POR UN VALOR (8-dic-2026, como Tandem; docs/ux/TANDEM_REVISION_VISOR_08-dic-2026.md
+    // §2.1). Usa la bandera de resaltado de cada pieza del visor (`highlightObjectNode` en modo simple): no cambia
+    // la selección, ni qué se ve, ni los colores de Filtros. Las piezas ya seleccionadas no se tocan. Se espera un
+    // instante para no resaltar cada fila que cruza el ratón, y un valor con muchísimas piezas no se resalta: el coste
+    // se notaría al pasar por la fila.
+    const RESALTAR_TRAS_MS=120, RESALTAR_MAXIMO=60000;
+    let resaltadas=[], esperaResaltar=null;
+    const quitarResaltado=()=>{
+        if(esperaResaltar) { clearTimeout(esperaResaltar); esperaResaltar=null; }
+        if(!resaltadas.length) return;
+        for(const {model,ids} of resaltadas) for(const id of ids) {
+            try { viewer.impl.highlightObjectNode(model,id,false,true); } catch { /* modelo ya descargado */ }
+        }
+        resaltadas=[];
+        viewer.impl.invalidate?.(true);
+    };
+    const resaltar=(propId,value)=>{
+        const entrada=controller?.getResult()?.facets?.[propId]?.values?.find(v=>v.value===value);
+        if(!entrada?.dbIds?.length || entrada.dbIds.length>RESALTAR_MAXIMO) return;
+        const modeloDe=new Map();
+        for(const model of models()) { const urn=_safeUrn(model.getData?.()?.urn); if(urn) modeloDe.set(urn,model); }
+        const seleccionadas=new Map();
+        for(const s of viewer.getAggregateSelection?.() || []) seleccionadas.set(s.model,new Set((s.selection || []).map(Number)));
+        const porModelo=new Map();
+        for(const {id,modelUrn} of entrada.dbIds) {
+            const model=modeloDe.get(_safeUrn(modelUrn)), n=Number(id);
+            if(!model || !Number.isFinite(n) || seleccionadas.get(model)?.has(n)) continue;
+            if(!porModelo.has(model)) porModelo.set(model,[]);
+            porModelo.get(model).push(n);
+        }
+        for(const [model,ids] of porModelo) {
+            const hechas=[];
+            for(const id of ids) {
+                try { viewer.impl.highlightObjectNode(model,id,true,true); hechas.push(id); } catch { /* sigue con las demás */ }
+            }
+            resaltadas.push({model,ids:hechas});
+        }
+        viewer.impl.invalidate?.(true);
+    };
+    const alPasarPorValor=e=>{
+        quitarResaltado();
+        const {propId,value}=e.detail || {};
+        if(disposed || !propId) return;
+        esperaResaltar=setTimeout(()=>{ esperaResaltar=null; if(!disposed) resaltar(propId,value); },RESALTAR_TRAS_MS);
+    };
     const listeners=[
+        ['filtros-resaltar-valor',alPasarPorValor],
         ['recalculate-filters',recalculate],['inventory-ready',refresh],
         ['rosetta-ready',refresh],['viewer-geometry-loaded',refresh],['viewer-model-loaded',refresh],
         ['theme-property-bucket',theme],['filters-reset-all',reset],
@@ -155,6 +202,7 @@ export function mountFiltersRuntime({ host, viewer, getIntent, models, ready }) 
     request();
     return {request,controller,driver,dispose(){
         if(disposed) return;
+        quitarResaltado();
         disposed=true;
         const ownedResult=controller.getResult();
         controller.dispose();driver.dispose();

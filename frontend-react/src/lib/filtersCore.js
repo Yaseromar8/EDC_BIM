@@ -84,8 +84,28 @@ export function calculateFilterResult(state, snapshot, revision) {
         return finish('pending', 'UNRESOLVED_ELEMENTS');
     }
     result.matches = computed.matches;
-    result.matchesByModel = visible.map(m => ({ modelUrn: _safeUrn(m.modelUrn),
-        matches: computed.matches.filter(x => _safeUrn(x.modelUrn) === _safeUrn(m.modelUrn)) }));
+    // REPARTIR LAS COINCIDENCIAS POR MODELO EN UNA SOLA PASADA (8-dic-2026, docs/rendimiento/23 §9). Antes se recorría
+    // la lista entera una vez por modelo visible, con dos `_safeUrn` por pieza: 61 modelos × 244.000 piezas eran
+    // ~15 millones de vueltas y 3,5–5,7 s de CADA clic en Filtros (el cálculo de las facetas, 0,2 s). Mismo resultado:
+    // cada modelo recibe sus coincidencias en el mismo orden; dos modelos con la misma URN reciben listas distintas
+    // con el mismo contenido, como antes.
+    const urnSegura = new Map();
+    const seguraDe = u => { let s = urnSegura.get(u); if (s === undefined) { s = _safeUrn(u); urnSegura.set(u, s); } return s; };
+    const porModelo = new Map();
+    for (const x of computed.matches) {
+        const clave = seguraDe(x.modelUrn);
+        let lista = porModelo.get(clave);
+        if (!lista) porModelo.set(clave, lista = []);
+        lista.push(x);
+    }
+    const entregadas = new Set();
+    result.matchesByModel = visible.map(m => {
+        const clave = seguraDe(m.modelUrn);
+        const lista = porModelo.get(clave) || [];
+        const matches = entregadas.has(clave) ? lista.slice() : lista;
+        entregadas.add(clave);
+        return { modelUrn: clave, matches };
+    });
     result.coverage.matches = result.matches.length;
     return finish('ready');
 }

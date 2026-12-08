@@ -152,9 +152,9 @@ const FilterCategory = React.memo(({
                     </button>
                     <button className="tandem-action-btn" onClick={() => setExpandedFilters(prev => ({ ...prev, [prop.id]: !prev[prop.id] }))}>
                         {expanded ? (
-                            <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M24 24H0L12 0z" /></svg>
+                            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><path d="M4.5 9.5 8 6l3.5 3.5" /></svg>
                         ) : (
-                            <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" style={{ transform: 'rotate(180deg)' }}><path d="M24 24H0L12 0z" /></svg>
+                            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
                         )}
                     </button>
                 </div>
@@ -204,7 +204,11 @@ const FilterCategory = React.memo(({
                     }
                     return (
                         <li key={item.value} className={`tandem-item${item.disabled ? ' sin-coincidencias' : ''}`} data-test-id={`facet-value:${item.value}`}
-                            title={item.disabled ? 'Sin elementos con los filtros actuales' : undefined}>
+                            title={item.disabled ? 'Sin elementos con los filtros actuales' : undefined}
+                            // Pasar el ratón resalta esas piezas en el modelo, como Tandem (8-dic-2026). Lo pinta el
+                            // puente de Filtros (filterRuntimeBridge.js), que es quien tiene el visor.
+                            onMouseEnter={() => window.dispatchEvent(new CustomEvent('filtros-resaltar-valor', { detail: { propId: prop.id, value: item.value } }))}
+                            onMouseLeave={() => window.dispatchEvent(new CustomEvent('filtros-resaltar-valor', { detail: null }))}>
                             <label className="tandem-item-label">
                                 <span className="tandem-cb-container">
                                     {/* La casilla real se conserva --es la que da el estado, el
@@ -321,7 +325,7 @@ const FilterCategory = React.memo(({
                     </li>
                 )}
 
-                {hasMore && <li className="tandem-item"><button onClick={() => {
+                {hasMore && <li className="tandem-item"><button style={{ marginLeft: 'auto', fontSize: '12px', color: '#8a8880', background: 'none', border: 'none', cursor: 'pointer' }} onClick={() => {
                     if (!expanded) setExpandedFilters(prev => ({ ...prev, [prop.id]: true }));
                     else setRenderLimit(n => n + 100);
                 }}>Mostrar más ({filteredVisibleItems.length} de {searchedItems.length})</button></li>}
@@ -502,6 +506,8 @@ const TandemFilterPanel = ({
     // sus elementos en el inventario (se recuenta con cada inventario nuevo). Desde dos modelos, agrupados por
     // especialidad (del nombre ISO 19650) con una casilla por grupo, y el nombre recortado por el medio.
     const [revisionInventario, setRevisionInventario] = useState(0);
+    // Al cerrar el panel no queda nada resaltado aunque el ratón estuviera sobre un valor (8-dic-2026).
+    useEffect(() => () => window.dispatchEvent(new CustomEvent('filtros-resaltar-valor', { detail: null })), []);
     useEffect(() => {
         const alLlegar = () => setRevisionInventario(v => v + 1);
         window.addEventListener('inventory-ready', alLlegar);
@@ -744,7 +750,9 @@ const TandemFilterPanel = ({
     }, []);
 
     return (
-        <div className="filters-shell" style={{
+        <div className="filters-shell"
+            onMouseLeave={() => window.dispatchEvent(new CustomEvent('filtros-resaltar-valor', { detail: null }))}
+            style={{
             display: 'flex', flexDirection: 'column', position: 'absolute', inset: 0,
             height: '100%', background: 'transparent', color: '#72706b', fontSize: '13px',
             zIndex: 20, overflow: 'hidden'
@@ -758,47 +766,49 @@ const TandemFilterPanel = ({
           .spinner .bounce2 { animation-delay: -0.16s; }
           @keyframes sk-bouncedelay { 0%, 80%, 100% { transform: scale(0); } 40% { transform: scale(1); } }
           
-          .tandem-header { padding: 12px 16px; border-bottom: 1px solid rgba(20, 20, 19, 0.05); display: flex; justify-content: space-between; align-items: center; background: transparent; }
-          .tandem-title { font-weight: 600; font-size: 14px; letter-spacing: 0.5px; text-transform: uppercase; color: #141413; }
+          .tandem-header { padding: 14px 16px 10px; border-bottom: none; display: flex; justify-content: space-between; align-items: center; background: transparent; }
+          .tandem-title { font-weight: 600; font-size: 13px; letter-spacing: 0.6px; text-transform: uppercase; color: #141413; }
           .tandem-scroll { flex: 1; overflow-y: auto; padding-bottom: 20px; }
           .tandem-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
           .tandem-scroll::-webkit-scrollbar-track { background: transparent; }
           .tandem-scroll::-webkit-scrollbar-thumb { background: #cccac0; border-radius: 3px; }
           .tandem-scroll::-webkit-scrollbar-thumb:hover { background: #b0aea5; }
-          .tandem-group { border-bottom: 1px solid #e8e6dc; }
+          .tandem-group { margin: 0 0 14px 0; }
           .tandem-item.sin-coincidencias { opacity: 0.45; }
-          .tandem-group-header { display: flex; align-items: center; padding: 8px 16px 8px 12px; cursor: pointer; transition: background 0.1s; }
-          .tandem-group-header:hover { background: #e8e6dc; }
-          .tandem-cb-container { display: inline-flex; cursor: pointer; flex-shrink: 0; margin-right: 8px; position: relative; }
+          .tandem-group-header { display: flex; align-items: center; padding: 6px 12px; margin: 0 4px 4px; border-bottom: 1px solid #e8e6dc; cursor: pointer; }
+          .tandem-group-header .tandem-cb-container { margin-right: 10px; }
+          .tandem-cb-container { display: inline-flex; cursor: pointer; flex-shrink: 0; margin-right: 0; position: relative; }
           .tandem-cb-wrap { position: relative; display: flex; align-items: center; justify-content: center; }
-          .tandem-cb-box { width: 18px; height: 18px; border-radius: 0; display: flex; align-items: center; justify-content: center; transition: background 0.15s, border-color 0.15s; border: 1.5px solid #b0aea5; background: #ffffff; border-radius: 3px; }
-          .tandem-cb-container:hover .tandem-cb-box { border-color: #72706b; background: #f1f0e8; }
-          .tandem-cb-box.checked { background: #72706b; border-color: #72706b; }
-          .tandem-cb-container:hover .tandem-cb-box.checked { background: #52524d; border-color: #52524d; }
+          .tandem-cb-box { width: 15px; height: 15px; display: flex; align-items: center; justify-content: center; transition: background 0.15s, border-color 0.15s; border: 1.25px solid #b0aea5; background: #ffffff; border-radius: 2px; }
+          .tandem-cb-box path, .tandem-cb-box line { stroke-width: 2.2px; }
+          .tandem-cb-container:hover .tandem-cb-box { border-color: #52524d; background: #ffffff; }
+          /* Marcada sin filtro activo: contorno fino y visto gris, como Tandem. El relleno azul queda para «aquí hay un filtro puesto». */
+          .tandem-cb-box.checked { background: #ffffff; border-color: #b0aea5; }
+          .tandem-cb-box.checked:not(.active) path, .tandem-cb-box.checked:not(.active) line { stroke: #52524d; }
+          .tandem-cb-container:hover .tandem-cb-box.checked { border-color: #52524d; }
           .tandem-cb-box.checked.active { background: #507294; border-color: #507294; }
           .tandem-cb-container:hover .tandem-cb-box.checked.active { background: #507294; border-color: #141413; }
           .tandem-cb-container:hover input:disabled ~ .tandem-cb-wrap .tandem-cb-box { border-color: #cccac0; background: #f1f0e8; }
-          .tandem-cb-icon { width: 18px; height: 18px; }
+          .tandem-cb-icon { width: 15px; height: 15px; }
           .facet-search-input { width: 100%; background: #ffffff; border: 1px solid #cccac0; color: #333330; padding: 5px 8px; font-size: 13px; border-radius: 2px; outline: none; }
           .tandem-group-info { flex: 1; display: flex; align-items: baseline; gap: 8px; overflow: hidden; }
-          .tandem-group-title { font-weight: 600; color: #141413; white-space: nowrap; font-size: 14px; }
-          .tandem-group-count { color: #52524d; font-size: 13px; }
-          .tandem-actions { display: flex; gap: 2px; opacity: 0.8; transition: opacity 0.2s; }
-          .tandem-group-header:hover .tandem-actions { opacity: 1; }
-          .tandem-action-btn { background: none; border: none; color: #72706b; cursor: pointer; padding: 4px; display: flex; align-items: center; justify-content: center; border-radius: 4px; }
-          .tandem-action-btn:hover { color: #141413; background: rgba(20, 20, 19,0.1); }
-          .tandem-action-btn.active { color: #507294; background: rgba(106, 155, 204, 0.15); }
+          .tandem-group-title { font-weight: 600; color: #141413; white-space: nowrap; font-size: 13px; }
+          .tandem-group-count { color: #8a8880; font-size: 12px; }
+          .tandem-actions { display: flex; gap: 2px; }
+          .tandem-action-btn { background: none; border: none; color: #8a8880; cursor: pointer; padding: 3px; display: flex; align-items: center; justify-content: center; border-radius: 4px; }
+          .tandem-action-btn:hover { color: #141413; background: #f1f0e8; }
+          .tandem-action-btn.active { color: #507294; background: rgba(80, 114, 148, 0.10); }
           .tandem-list { list-style: none; padding: 0; margin: 0; display: none; }
           .tandem-list.open { display: block; }
-          .tandem-item { display: flex; align-items: center; padding: 2px 16px 2px 36px; min-height: 28px; transition: background 0.1s; }
-          .tandem-item:hover { background: #f1f0e8; }
+          .tandem-item { display: flex; align-items: center; padding: 0 12px 0 16px; min-height: 26px; transition: background 0.1s; }
+          .tandem-item:hover { background: #f6f5f0; }
           .tandem-item-label { flex: 1; cursor: pointer; display: flex; align-items: center; overflow: hidden; }
-          .tandem-item-text { margin-left: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #141413; font-weight: 400; }
-          .tandem-item-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-          .tandem-count-badge { color: #52524d; font-size: 12px; min-width: 20px; text-align: right; margin-right: 8px; }
-          .tandem-count-total { color: #72706b; font-size: 12px; }
-          .tandem-color-box { width: 10px; height: 10px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(20, 20, 19,0.15); cursor: pointer; }
-          .tandem-color-box.default { background: #e8e6dc; }
+          .tandem-item-text { margin-left: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #30302e; font-weight: 400; font-size: 13px; }
+          .tandem-item-right { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+          .tandem-count-badge { color: #8a8880; font-size: 12px; min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
+          .tandem-count-total { color: #b0aea5; font-size: 12px; }
+          .tandem-color-box { width: 11px; height: 11px; border-radius: 50%; box-shadow: 0 0 0 1.25px #b0aea5; cursor: pointer; }
+          .tandem-color-box.default { background: transparent; }
         `}
             </style>
 
@@ -1017,9 +1027,8 @@ const TandemFilterPanel = ({
                                                         </div>
                                                     </div>
                                                 </span>
-                                                <span style={{ color: '#72706b', fontSize: '11px', width: '10px', flex: 'none' }}>{abierto ? '▾' : '▸'}</span>
-                                                <span className="tandem-item-text" style={{ fontWeight: 500 }} title={g.rotulo}>{g.rotulo}</span>
-                                                <span style={{ color: '#72706b', fontSize: '12px', flex: 'none' }}>{todos ? g.modelos.length : `${visibles}/${g.modelos.length}`}</span>
+                                                <span className="tandem-item-text" title={g.rotulo}>{g.rotulo}</span>
+                                                <span style={{ color: '#b0aea5', fontSize: '12px', flex: 'none', marginLeft: '8px', fontVariantNumeric: 'tabular-nums' }}>{todos ? g.modelos.length : `${visibles}/${g.modelos.length}`}</span>
                                             </label>
                                             <div className="tandem-item-right">
                                                 <span className="tandem-count-badge" title={`${elementos.toLocaleString('es-PE')} elementos en el inventario`}>{elementos ? elementos.toLocaleString('es-PE') : '—'}</span>

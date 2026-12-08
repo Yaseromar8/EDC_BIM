@@ -22,12 +22,8 @@ export const SearchIconTandem = () => (
 );
 
 export const PaletteIconTandem = () => (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <circle cx="13.5" cy="6.5" r=".5"></circle>
-        <circle cx="17.5" cy="10.5" r=".5"></circle>
-        <circle cx="8.5" cy="7.5" r=".5"></circle>
-        <circle cx="6.5" cy="12.5" r=".5"></circle>
-        <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.92 0 1.7-.39 2.3-1 .6-.6 1-1.45 1-2.4 0-1.5 1-2.5 2.5-2.5.95 0 1.8-.4 2.4-1 .6-.6 1-1.4 1-2.3 0-5.4-4.5-9.8-9.9-9.8z"></path>
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round">
+        <path d="M8 2.2c2.4 3 3.8 5.1 3.8 7a3.8 3.8 0 0 1-7.6 0c0-1.9 1.4-4 3.8-7z" />
     </svg>
 );
 
