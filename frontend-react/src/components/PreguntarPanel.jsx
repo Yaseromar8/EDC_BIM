@@ -11,17 +11,39 @@ import { columnasQuePide, contextoDelFrente, filtroBase, responder, responderSel
 import { asegurarColumnas, columnasSinBajar } from '../lib/inventarioPorModelo.js';
 import { inventoryRowKey } from '../lib/inventoryIdentity.js';
 import { EVENTOS } from '../lib/aislamientoTemporal.js';
+import LogoTrazo from './LogoTrazo.jsx';
 
-export const IconoPreguntar = () => (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4 3.5V16H5.5A1.5 1.5 0 0 1 4 14.5z" />
-        <path d="M9.8 8.6a2.2 2.2 0 1 1 3 2.05c-.5.2-.8.6-.8 1.1v.25" /><path d="M12 14.1h.01" />
-    </svg>
-);
+// La A de ALEPHIA: quieta; con el ratón sobre el botón que la contiene, se dibuja de un trazo
+export const IconoPreguntar = () => <LogoTrazo alto={15} grosor={30} modo="alPasar" velocidad={1.4} />;
 
 const SUGERENCIAS = ['¿Cuántas columnas hay por nivel?', 'Aísla los muros del nivel 1', 'Elementos sin nivel por modelo', 'Niveles mal escritos'];
 const MAX_FILAS_TABLA = 60;
 const UNIDADES = ['mm', 'cm', 'm', 'pulgadas'];
+// ── Presentación (docs/visor/87) ─────────────────────────────────────────────────────────────────────────────
+// Lo que va entre «» (columnas, niveles, valores) sale como pastilla; un nombre largo se recorta por el principio,
+// porque lo que distingue es el final («…ST-000001»). En la cabeza, en negrita solo la cifra y la palabra que la sigue.
+const recortar = s => (s.length > 34 ? `…${s.slice(-32)}` : s);
+const conPastillas = s => String(s ?? '').split(/«([^»]*)»/).map((x, i) => (i % 2
+    ? <code key={i} className="preguntar-pastilla" title={x}>{recortar(x)}</code>
+    : x));
+const conCifra = s => {
+    const m = /^(\d[\d.,]*(?:\s[^\s.,:;]+)?)([\s\S]*)$/.exec(String(s ?? ''));
+    return m ? <><strong>{m[1]}</strong>{conPastillas(m[2])}</> : conPastillas(s);
+};
+const NUMERICA = /^-?[\d.,]+(\s?\S{1,3})?$/;
+const tiempo = ms => (ms == null ? '' : ms < 1000 ? `${ms.toLocaleString('es-PE')} ms`
+    : `${(ms / 1000).toLocaleString('es-PE', { maximumFractionDigits: 1 })} s`);
+const IconoCopiar = () => (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="8" y="8" width="12" height="12" rx="1.5" /><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8" />
+    </svg>
+);
+const IconoEnviar = () => (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M12 19V5" /><path d="m6 11 6-6 6 6" />
+    </svg>
+);
+
 const urnSegura = u => String(u ?? '').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const nombreCorto = k => String(k).split('::').pop();
 
@@ -96,6 +118,7 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
     const [historial, setHistorial] = useState([]);   // [{id, pregunta, intento, respuesta, ms, avance, op}]
     const [revision, setRevision] = useState(0);
     const [preparando, setPreparando] = useState(null);   // avance mientras se leen categorías y niveles
+    const [pestana, setPestana] = useState('conversacion');   // 'conversacion' | 'referencias' (docs/visor/88)
     const lista = useRef(null);
 
     // Abierto a la derecha, el cubo de vistas del visor se corre a su izquierda para que no quede tapado.
@@ -151,7 +174,7 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
         window.dispatchEvent(new CustomEvent('preguntar-abrir-planilla'));
     }, []);
     const copiar = useCallback((tabla) => {
-        const tsv = [tabla.columnas, ...tabla.filas.map(f => f.celdas)].map(r => r.join('\t')).join('\n');
+        const tsv = [tabla.columnas, ...tabla.filas.map(f => f.celdas), ...(tabla.total ? [tabla.total] : [])].map(r => r.join('\t')).join('\n');
         navigator.clipboard?.writeText(tsv);
     }, []);
     const bajar = useCallback(() => requestAnimationFrame(() => lista.current?.scrollTo({ top: lista.current.scrollHeight })), []);
@@ -253,7 +276,7 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
         const r = h.respuesta;
         if (r.tipo === 'duda') {
             const dudas = r.dudas || [];
-            if (!dudas.length) return <div className="preguntar-opciones">{SUGERENCIAS.map(s => <button key={s} className="preguntar-boton" onClick={() => preguntar(s)}>{s}</button>)}</div>;
+            if (!dudas.length) return <div className="preguntar-opciones">{SUGERENCIAS.map(s => <button key={s} className="preguntar-sugerencia" onClick={() => preguntar(s)}><span aria-hidden="true">↪</span>{s}</button>)}</div>;
             return (
                 <div className="preguntar-opciones">
                     {dudas.filter(d => !d.numero).map(d => (
@@ -292,17 +315,35 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
         <div className="preguntar">
             <style>{CSS}</style>
             <div className="preguntar-cabeza">
-                <span className="preguntar-titulo">PREGUNTAR</span>
+                <span className="preguntar-titulo"><IconoPreguntar />Preguntar</span>
                 <span className="preguntar-cabeza-acciones">
-                    {historial.length > 0 && <button className="preguntar-enlace" onClick={() => setHistorial([])}>Limpiar</button>}
+                    {historial.length > 0 && pestana === 'conversacion' && <button className="preguntar-nueva" onClick={() => setHistorial([])} title="Nueva conversación" aria-label="Nueva conversación">+</button>}
                     {onClose && <button className="preguntar-cerrar" onClick={onClose} title="Cerrar" aria-label="Cerrar">×</button>}
                 </span>
             </div>
+            <div className="preguntar-pestanas" role="tablist">
+                <button role="tab" aria-selected={pestana === 'conversacion'} className={pestana === 'conversacion' ? 'activa' : ''} onClick={() => setPestana('conversacion')}>Conversación</button>
+                <button role="tab" aria-selected={pestana === 'referencias'} className={pestana === 'referencias' ? 'activa' : ''} onClick={() => setPestana('referencias')}>Referencias</button>
+            </div>
+            {pestana === 'referencias' && (
+                <div className="preguntar-lista preguntar-referencias">
+                    <p className="preguntar-ref-titulo">Referencias del frente</p>
+                    <p>Aquí estarán los documentos contra los que se revisa el modelo de este frente. Solo tablas (Excel o CSV): sin IA, se compara valor a valor con lo parametrizado.</p>
+                    <ul>
+                        <li><strong>Itemizado de partidas</strong> · el mismo de la Planilla: revisar el código de partida de cada elemento.</li>
+                        <li><strong>Lista de interés</strong> · tu Excel de códigos, zonas o elementos: cuánto hay de cada fila y dónde.</li>
+                        <li><strong>Requisitos de información</strong> · qué parámetros debe tener cada categoría y con qué valores.</li>
+                        <li><strong>Preguntas guardadas</strong> · para repetirlas con cada versión del modelo.</li>
+                    </ul>
+                    <p className="preguntar-tenue">En preparación (docs/visor/88). Hoy el itemizado se sube y se revisa en la Planilla.</p>
+                </div>
+            )}
+            {pestana === 'conversacion' && <>
             <div className="preguntar-lista" ref={lista}>
                 {!historial.length && (
                     <div className="preguntar-vacio">
                         <p>Pregunta por lo que está cargado. Sin IA: cada cifra sale de las mismas filas que la Planilla. Si una palabra no se entiende, no hay cifra: se pregunta.</p>
-                        {SUGERENCIAS.map(s => <button key={s} className="preguntar-sugerencia" onClick={() => preguntar(s)}>{s}</button>)}
+                        {SUGERENCIAS.map(s => <button key={s} className="preguntar-sugerencia" onClick={() => preguntar(s)}><span aria-hidden="true">↪</span>{s}</button>)}
                     </div>
                 )}
                 {historial.map(h => {
@@ -311,31 +352,48 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
                     return (
                         <div key={h.id} className="preguntar-turno">
                             <div className="preguntar-pregunta">{h.pregunta}{h.op?.ignorar?.length ? <span className="preguntar-tenue"> (sin {h.op.ignorar.map(x => `«${x}»`).join(' ')})</span> : null}</div>
-                            {!r && <div className="preguntar-avance">{h.avance}</div>}
+                            {!r && <div className="preguntar-avance"><LogoTrazo className="preguntar-trazo" alto={14} grosor={34} modo="bucle" velocidad={1.1} />{h.avance}</div>}
                             {r && (
                                 <div className={`preguntar-respuesta preguntar-${r.tipo}`}>
-                                    {problema && <div className="preguntar-problema">{r.texto}</div>}
-                                    {r.entendi && <div className="preguntar-entendi">Entendí: {r.entendi}</div>}
-                                    {!problema && <div className={r.tipo === 'cifra' ? 'preguntar-cifra' : 'preguntar-aviso-texto'}>{r.texto}</div>}
+                                    {problema && <div className="preguntar-problema">{conPastillas(r.texto)}</div>}
+                                    {!problema && r.cabeza && <div className="preguntar-cifra">{conCifra(r.cabeza)}</div>}
+                                    {!problema && r.cabeza && r.notas?.map((n, i) => <p key={i} className="preguntar-nota">{conPastillas(n)}</p>)}
+                                    {!problema && !r.cabeza && <div className={r.tipo === 'cifra' ? 'preguntar-cifra' : 'preguntar-aviso-texto'}>{r.tipo === 'cifra' ? conCifra(r.texto) : conPastillas(r.texto)}</div>}
                                     {opciones(h)}
-                                    {r.tabla && (
-                                        <table className="preguntar-tabla">
-                                            <thead><tr>{r.tabla.columnas.map((c, i) => <th key={i}>{c}</th>)}</tr></thead>
-                                            <tbody>{r.tabla.filas.slice(0, MAX_FILAS_TABLA).map((f, i) => (
-                                                <tr key={i} title="Aislar estos elementos" onClick={() => f.claves?.length && aislar(f.claves)}>
-                                                    {f.celdas.map((c, j) => <td key={j}>{c}</td>)}
-                                                </tr>
-                                            ))}</tbody>
-                                        </table>
-                                    )}
-                                    {r.tabla?.filas.length > MAX_FILAS_TABLA && <div className="preguntar-tenue">Se muestran {MAX_FILAS_TABLA} de {r.tabla.filas.length} filas; «Copiar» las lleva todas.</div>}
-                                    {r.tipo === 'cifra' && (
+                                    {r.tabla && (() => {
+                                        const numericas = r.tabla.columnas.map((_, j) => r.tabla.filas.length > 0 && r.tabla.filas.every(f => f.celdas[j] === '—' || NUMERICA.test(String(f.celdas[j]))));
+                                        const celda = (c, j) => <td key={j} className={numericas[j] ? 'preguntar-num' : undefined}>{c}</td>;
+                                        return (
+                                            <div className="preguntar-tabla-caja">
+                                                <div className="preguntar-tabla-barra">
+                                                    <span>{r.tabla.filas.length.toLocaleString('es-PE')} {r.tabla.filas.length === 1 ? 'fila' : 'filas'}</span>
+                                                    <button onClick={() => copiar(r.tabla)} title="Copiar la tabla (para Excel)" aria-label="Copiar la tabla"><IconoCopiar /></button>
+                                                </div>
+                                                <table className="preguntar-tabla">
+                                                    <thead><tr>{r.tabla.columnas.map((c, i) => <th key={i} className={numericas[i] ? 'preguntar-num' : undefined}>{c}</th>)}</tr></thead>
+                                                    <tbody>{r.tabla.filas.slice(0, MAX_FILAS_TABLA).map((f, i) => (
+                                                        <tr key={i} title="Aislar estos elementos" onClick={() => f.claves?.length && aislar(f.claves)}>
+                                                            {f.celdas.map(celda)}
+                                                        </tr>
+                                                    ))}</tbody>
+                                                    {r.tabla.total && <tfoot><tr>{r.tabla.total.map(celda)}</tr></tfoot>}
+                                                </table>
+                                                {r.tabla.filas.length > MAX_FILAS_TABLA && <div className="preguntar-tenue preguntar-tabla-pie">Se muestran {MAX_FILAS_TABLA} de {r.tabla.filas.length} filas; copiar las lleva todas.</div>}
+                                            </div>
+                                        );
+                                    })()}
+                                    {r.tipo === 'cifra' && r.claves?.length > 0 && (
                                         <div className="preguntar-acciones">
-                                            {r.claves?.length > 0 && <button onClick={() => aislar(r.claves)}>Aislar</button>}
-                                            {r.claves?.length > 0 && <button onClick={() => verEnPlanilla(r.claves)}>Ver en la Planilla</button>}
-                                            {r.tabla && <button onClick={() => copiar(r.tabla)}>Copiar tabla</button>}
-                                            <span className="preguntar-ms">{h.ms?.toLocaleString('es-PE')} ms</span>
+                                            <button onClick={() => aislar(r.claves)}>Aislar</button>
+                                            <button onClick={() => verEnPlanilla(r.claves)}>Ver en la Planilla</button>
                                         </div>
+                                    )}
+                                    {r.entendi && (
+                                        <details className="preguntar-como">
+                                            <summary>Cómo lo calculé{h.ms != null ? ` · ${tiempo(h.ms)}` : ''}</summary>
+                                            <div>Entendí: {conPastillas(r.entendi)}</div>
+                                            <div>Sale de las mismas filas que la Planilla.</div>
+                                        </details>
                                     )}
                                 </div>
                             )}
@@ -345,9 +403,11 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
             </div>
             {preparando && <div className="preguntar-preparando">{preparando}</div>}
             <form className="preguntar-caja" onSubmit={e => { e.preventDefault(); preguntar(texto); }}>
-                <input value={texto} onChange={e => setTexto(e.target.value)} placeholder="Pregunta por el modelo…" aria-label="Pregunta" />
-                <button type="submit" disabled={!texto.trim()}>Preguntar</button>
+                <textarea value={texto} rows={2} onChange={e => setTexto(e.target.value)} placeholder="Pregunta por el modelo…" aria-label="Pregunta"
+                    onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); preguntar(texto); } }} />
+                <button type="submit" disabled={!texto.trim()} title="Preguntar (Intro)" aria-label="Preguntar"><IconoEnviar /></button>
             </form>
+            </>}
         </div>
     );
 };
@@ -361,22 +421,37 @@ body.preguntar-abierto .viewcubeWrapper { right: 359px !important; }
 .preguntar-cerrar:hover { color: #141413; }
 .preguntar { display: flex; flex-direction: column; height: 100%; color: #30302e; font-size: 13px; }
 .preguntar-cabeza { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 10px; }
-.preguntar-titulo { font-weight: 600; font-size: 13px; letter-spacing: 0.6px; color: #141413; }
-.preguntar-enlace { background: none; border: none; color: #8a8880; font-size: 12px; cursor: pointer; }
-.preguntar-enlace:hover { color: #141413; }
+.preguntar-titulo { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 14px; color: #141413; }
+.preguntar-titulo svg { color: #507294; }
+.preguntar-nueva { background: none; border: none; color: #72706b; font-size: 20px; line-height: 1; cursor: pointer; padding: 0 4px; }
+.preguntar-nueva:hover { color: #141413; }
 .preguntar-lista { flex: 1; overflow-y: auto; padding: 0 16px 12px; }
+.preguntar-pestanas { display: flex; gap: 16px; padding: 0 16px; margin-bottom: 12px; border-bottom: 1px solid #e8e6dc; }
+.preguntar-pestanas button { background: none; border: none; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 6px 0; color: #72706b; font-size: 13px; cursor: pointer; }
+.preguntar-pestanas button:hover { color: #141413; }
+.preguntar-pestanas button.activa { color: #141413; font-weight: 600; border-bottom-color: #507294; }
+.preguntar-referencias { color: #30302e; line-height: 1.45; }
+.preguntar-referencias p { margin: 0 0 10px; }
+.preguntar-referencias ul { margin: 0 0 10px; padding-left: 18px; }
+.preguntar-referencias li { margin-bottom: 6px; }
+.preguntar-ref-titulo { font-weight: 600; color: #141413; }
 .preguntar-vacio p { color: #72706b; margin: 4px 0 12px; line-height: 1.45; }
-.preguntar-sugerencia { display: block; width: 100%; text-align: left; background: #ffffff; border: 1px solid #e8e6dc; border-radius: 4px;
-  padding: 7px 10px; margin-bottom: 6px; color: #30302e; font-size: 13px; cursor: pointer; }
-.preguntar-sugerencia:hover { border-color: #b0aea5; }
-.preguntar-turno { margin-bottom: 16px; }
-.preguntar-pregunta { color: #141413; font-weight: 600; margin-bottom: 4px; }
+.preguntar-sugerencia { display: flex; align-items: baseline; gap: 8px; width: 100%; text-align: left; background: #faf9f5; border: 1px solid #e8e6dc; border-radius: 6px;
+  padding: 8px 10px; margin-bottom: 6px; color: #141413; font-size: 13px; font-weight: 600; cursor: pointer; }
+.preguntar-sugerencia span { color: #8a8880; font-weight: 400; }
+.preguntar-sugerencia:hover { border-color: #b0aea5; background: #ffffff; }
+.preguntar-turno { margin-bottom: 18px; }
+.preguntar-pregunta { color: #141413; background: #f4f3ee; border: 1px solid #e8e6dc; border-radius: 6px; padding: 7px 10px; margin-bottom: 8px; }
 .preguntar-respuesta { line-height: 1.45; }
-.preguntar-avance { color: #72706b; font-size: 12px; }
+.preguntar-avance { display: flex; align-items: center; gap: 8px; color: #72706b; font-size: 12px; }
+.preguntar-trazo { color: #507294; }
 .preguntar-problema { font-size: 14px; font-weight: 600; color: #141413; line-height: 1.4; margin-bottom: 6px; padding-left: 8px; border-left: 3px solid #c6613f; }
 .preguntar-pide .preguntar-problema { border-left-color: #507294; }
-.preguntar-entendi { color: #72706b; font-size: 12px; margin-bottom: 2px; }
-.preguntar-cifra { color: #141413; font-size: 14px; font-weight: 600; }
+.preguntar-cifra { color: #30302e; font-size: 14px; }
+.preguntar-cifra strong { color: #141413; font-weight: 700; }
+.preguntar-nota { color: #72706b; font-size: 12px; margin: 4px 0 0; }
+.preguntar-pastilla { font-family: ui-monospace, 'IBM Plex Mono', Consolas, monospace; font-size: 11.5px; color: #30302e; background: #f1f0e8;
+  border: 1px solid #e8e6dc; border-radius: 3px; padding: 0 4px; white-space: nowrap; }
 .preguntar-aviso-texto { color: #30302e; }
 .preguntar-tenue { color: #8a8880; font-size: 12px; font-weight: 400; margin-top: 4px; }
 .preguntar-opciones { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
@@ -384,21 +459,36 @@ body.preguntar-abierto .viewcubeWrapper { right: 359px !important; }
 .preguntar-opcion { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #30302e; }
 .preguntar-boton { align-self: flex-start; background: #ffffff; border: 1px solid #cccac0; border-radius: 4px; padding: 5px 10px; color: #30302e; font-size: 13px; cursor: pointer; text-align: left; }
 .preguntar-boton:hover { border-color: #8a8880; }
-.preguntar-tabla { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
-.preguntar-tabla th { text-align: left; font-weight: 600; color: #72706b; border-bottom: 1px solid #e8e6dc; padding: 3px 6px 3px 0; }
-.preguntar-tabla td { border-bottom: 1px solid #f1f0e8; padding: 3px 6px 3px 0; }
-.preguntar-tabla tr:hover td { background: #f6f5f0; cursor: pointer; }
+.preguntar-tabla-caja { margin-top: 10px; border: 1px solid #e8e6dc; border-radius: 6px; overflow: hidden; }
+.preguntar-tabla-barra { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 4px 10px; color: #8a8880; font-size: 11px; }
+.preguntar-tabla-barra button { display: inline-flex; background: none; border: none; color: #72706b; padding: 4px; border-radius: 3px; cursor: pointer; }
+.preguntar-tabla-barra button:hover { color: #141413; background: #f1f0e8; }
+.preguntar-tabla { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.preguntar-tabla th { text-align: left; font-weight: 600; color: #30302e; background: #f4f3ee; border-top: 1px solid #e8e6dc; border-bottom: 1px solid #e8e6dc; padding: 5px 10px; }
+.preguntar-tabla td { border-bottom: 1px solid #f1f0e8; padding: 4px 10px; }
+.preguntar-tabla .preguntar-num { text-align: right; white-space: nowrap; }
+.preguntar-tabla tbody tr:hover td { background: #f6f5f0; cursor: pointer; }
+.preguntar-tabla tfoot td { font-weight: 600; color: #141413; border-top: 1px solid #cccac0; border-bottom: none; }
+.preguntar-tabla-pie { padding: 4px 10px 6px; margin: 0; }
 .preguntar-acciones { display: flex; align-items: center; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
 .preguntar-acciones button { background: none; border: 1px solid #e8e6dc; border-radius: 4px; padding: 3px 8px; color: #507294; font-size: 12px; cursor: pointer; }
 .preguntar-acciones button:hover { border-color: #b0aea5; }
-.preguntar-ms { margin-left: auto; color: #b0aea5; font-size: 11px; }
+.preguntar-como { margin-top: 8px; color: #72706b; font-size: 12px; }
+.preguntar-como summary { cursor: pointer; color: #8a8880; list-style: none; }
+.preguntar-como summary::-webkit-details-marker { display: none; }
+.preguntar-como summary::before { content: '›'; display: inline-block; width: 12px; transition: transform .15s; }
+.preguntar-como[open] summary::before { transform: rotate(90deg); }
+.preguntar-como summary:hover { color: #30302e; }
+.preguntar-como div { padding: 4px 0 0 12px; }
 .preguntar-select { width: 100%; height: 28px; border: 1px solid #cccac0; border-radius: 2px; font: inherit; }
 .preguntar-preparando { padding: 6px 16px; color: #72706b; font-size: 12px; border-top: 1px solid #f1f0e8; }
-.preguntar-caja { display: flex; gap: 6px; padding: 10px 16px 14px; border-top: 1px solid #e8e6dc; }
-.preguntar-caja input { flex: 1; min-width: 0; height: 30px; padding: 0 8px; border: 1px solid #cccac0; border-radius: 2px; font: inherit; color: #141413; }
-.preguntar-caja input:focus-visible { outline: 2px solid #507294; outline-offset: 1px; }
-.preguntar-caja button { height: 30px; padding: 0 12px; border: none; border-radius: 2px; background: #507294; color: #ffffff; font-size: 13px; cursor: pointer; }
-.preguntar-caja button:disabled { background: #cccac0; cursor: default; }
+.preguntar-caja { position: relative; padding: 10px 16px 14px; border-top: 1px solid #e8e6dc; }
+.preguntar-caja textarea { display: block; width: 100%; box-sizing: border-box; resize: none; min-height: 52px; padding: 8px 40px 8px 10px; border: 1px solid #cccac0;
+  border-radius: 6px; font: inherit; line-height: 1.4; color: #141413; }
+.preguntar-caja textarea:focus-visible { outline: none; border-color: #507294; box-shadow: 0 0 0 1px #507294; }
+.preguntar-caja button { position: absolute; right: 22px; bottom: 20px; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px;
+  border: none; border-radius: 4px; background: #507294; color: #ffffff; cursor: pointer; }
+.preguntar-caja button:disabled { background: #e8e6dc; color: #8a8880; cursor: default; }
 `;
 
 export default PreguntarPanel;

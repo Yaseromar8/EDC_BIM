@@ -196,7 +196,16 @@ function tablaPor(filas, grupos, ctx, campo = null) {
         celdas: [...g.valores, g.filas.length.toLocaleString('es-PE'), ...(campo ? [textoDeResultado(calcular(g.filas, campo, 'suma')).replace(/^Σ /, '') || '—'] : [])],
         claves: g.filas.map(inventoryRowKey),
     }));
-    return { columnas, filas: filasTabla };
+    const total = mapa.size > 1 ? [...grupos.map((g, i) => (i === 0 ? 'Total' : '')), filas.length.toLocaleString('es-PE'),
+        ...(campo ? [textoDeResultado(calcular(filas, campo, 'suma')).replace(/^Σ /, '') || '—'] : [])] : null;
+    return { columnas, filas: filasTabla, total };
+}
+
+// ── Presentación (docs/visor/87): la cifra y las notas por separado; `texto` sigue siendo las dos juntas ─────────────
+// El panel pone en negrita solo la cifra y deja las notas en gris aparte. Lo que va entre «» se muestra como pastilla.
+function conCabeza(r, cabeza, ...notas) {
+    const n = notas.map(x => String(x || '').trim()).filter(Boolean);
+    return { ...r, cabeza, notas: n, texto: [cabeza, ...n].join(' ') };
 }
 
 // ── Lo que se entendió, en palabras ───────────────────────────────────────────────────────────────────────────────
@@ -276,22 +285,23 @@ export function responder(intento, filas, ctx, { cajaDe = null } = {}) {
         const r = calcular(de, campo, 'suma');
         const total = textoDeResultado(r).replace(/^Σ /, '') || 'sin dato numérico';
         const nota = r.sinDato ? ` ${plural(r.sinDato, 'elemento no tiene', 'elementos no tienen')} dato.` : '';
-        return { tipo: 'cifra', entendi: entendido(intento, { campo, diametro }), texto: `${total} en ${plural(r.conDato, 'elemento', 'elementos')}.${nota}${notaDeMedida(intento, de, base)}`,
+        return conCabeza({ tipo: 'cifra', entendi: entendido(intento, { campo, diametro }),
             claves: de.map(inventoryRowKey), tabla: intento.grupos.length ? tablaPor(de, intento.grupos, ctx, campo) : null,
-            aislar: intento.tambien.includes('aislar') };
+            aislar: intento.tambien.includes('aislar') }, `${total} en ${plural(r.conDato, 'elemento', 'elementos')}.`, nota, notaDeMedida(intento, de, base));
     }
 
     // contar / aislar / ocultar / colorear: el recuento siempre, y la tabla si se agrupa.
     if (intento.contarGrupos && intento.grupos.length) {
         const t = tablaPor(de, intento.grupos, ctx);
         const nombre = nombreDeGrupo(intento.grupos[0]).toLowerCase();
-        return { tipo: 'cifra', entendi: entendido(intento), texto: `${plural(t.filas.length, nombre, nombre === 'nivel' ? 'niveles' : `${nombre}s`)}, con ${plural(de.length, 'elemento', 'elementos')} en total.`,
-            claves: de.map(inventoryRowKey), tabla: t, aislar: false };
+        return conCabeza({ tipo: 'cifra', entendi: entendido(intento), claves: de.map(inventoryRowKey), tabla: t, aislar: false },
+            `${plural(t.filas.length, nombre, nombre === 'nivel' ? 'niveles' : `${nombre}s`)}, con ${plural(de.length, 'elemento', 'elementos')} en total.`);
     }
     // 0 con un filtro de medida: se dice qué medidas hay, para que el cero se pueda comprobar.
-    return { tipo: 'cifra', entendi: entendido(intento, { diametro }), texto: `${plural(de.length, 'elemento', 'elementos')}.${notaDeMedida(intento, de, base)}`,
+    return conCabeza({ tipo: 'cifra', entendi: entendido(intento, { diametro }),
         claves: de.map(inventoryRowKey), tabla: intento.grupos.length ? tablaPor(de, intento.grupos, ctx) : null,
-        aislar: ['aislar', 'ocultar'].includes(intento.accion) || intento.tambien.includes('aislar') };
+        aislar: ['aislar', 'ocultar'].includes(intento.accion) || intento.tambien.includes('aislar') },
+        `${plural(de.length, 'elemento', 'elementos')}.`, notaDeMedida(intento, de, base));
 }
 
 /**
@@ -303,23 +313,22 @@ function notaDeMedida(intento, de, base) {
     if (!f) return '';
     if (!de.length) {
         const hay = [...new Set(base.map(fila => longitudDe(fila[f.clave])?.mm).filter(x => x != null).map(x => Math.round(x * 10) / 10))].sort((a, b) => a - b);
-        return hay.length ? ` En ${f.clave} hay: ${hay.slice(0, 12).map(x => `${formatearNumero(x)} mm`).join(', ')}${hay.length > 12 ? '…' : ''}.` : '';
+        return hay.length ? ` En «${f.clave}» hay: ${hay.slice(0, 12).map(x => `${formatearNumero(x)} mm`).join(', ')}${hay.length > 12 ? '…' : ''}.` : '';
     }
     const cuenta = new Map();
     for (const fila of de) { const v = String(fila[f.clave]).trim(); cuenta.set(v, (cuenta.get(v) || 0) + 1); }
     const vals = [...cuenta].sort((a, b) => b[1] - a[1]);
     const lista = vals.slice(0, 8).map(([v, n]) => `«${v}» ${n.toLocaleString('es-PE')}`).join(', ');
-    return ` Columna ${f.clave}; valores que entran (${formatearNumero(enMm(f.num, f.unidad))} mm ± 5 %): ${lista}${vals.length > 8 ? '…' : ''}.`;
+    return ` Columna «${f.clave}»; valores que entran (${formatearNumero(enMm(f.num, f.unidad))} mm ± 5 %): ${lista}${vals.length > 8 ? '…' : ''}.`;
 }
 
 function revisar(intento, de, ctx, cajaDe) {
     const grupos = intento.grupos.length ? intento.grupos : [{ tipo: 'disciplina' }, { tipo: 'categoria' }];
     const tipo = intento.revision.tipo;
-    const resultado = (malas, criterio) => ({
+    const resultado = (malas, criterio) => conCabeza({
         tipo: 'cifra', entendi: entendido(intento),
-        texto: `${plural(malas.length, 'elemento', 'elementos')} de ${de.length.toLocaleString('es-PE')}. ${criterio}`,
         claves: malas.map(inventoryRowKey), tabla: malas.length ? tablaPor(malas, grupos, ctx) : null, aislar: intento.tambien.includes('aislar'),
-    });
+    }, `${plural(malas.length, 'elemento', 'elementos')} de ${de.length.toLocaleString('es-PE')}.`, criterio);
     if (tipo === 'vacio') {
         const p = intento.revision.parametro;
         if (!p) return { tipo: 'pide', texto: '¿Qué parámetro reviso?', pide: { tipo: 'parametro' } };
@@ -357,8 +366,8 @@ export function nivelesMalEscritos(filas, ctx, intento = { accion: 'revisar', re
         const u = usos.get(n);
         filasTabla.push({ celdas: [i === 0 ? '●' : '', `«${n}»`, u.n.toLocaleString('es-PE'), [...u.modelos].join(', ')], claves: u.claves });
     }
-    return { tipo: 'cifra', entendi: entendido(intento), texto: `${plural(malos.length, 'nivel escrito', 'niveles escritos')} de varias formas. El primero de cada grupo es el más usado.`,
-        tabla: { columnas: ['', 'Nombre', 'Elementos', 'Modelos'], filas: filasTabla }, aislar: false };
+    return conCabeza({ tipo: 'cifra', entendi: entendido(intento), tabla: { columnas: ['', 'Nombre', 'Elementos', 'Modelos'], filas: filasTabla }, aislar: false },
+        `${plural(malos.length, 'nivel escrito', 'niveles escritos')} de varias formas.`, 'El primero de cada grupo es el más usado.');
 }
 
 /** Elementos del mismo modelo y categoría con la misma caja (redondeada a 1 mm): uno encima de otro. */
@@ -376,9 +385,10 @@ export function duplicados(filas, ctx, cajaDe, intento = { accion: 'revisar', re
     const sobran = repetidos.reduce((s, g) => s + g.length - 1, 0);
     const malas = repetidos.flat();
     const nota = sinCaja ? ` ${plural(sinCaja, 'elemento', 'elementos')} sin geometría en el visor no se pudieron mirar.` : '';
-    return { tipo: 'cifra', entendi: entendido(intento),
-        texto: `${plural(repetidos.length, 'sitio', 'sitios')} con elementos duplicados: ${plural(malas.length, 'elemento', 'elementos')}, ${sobran.toLocaleString('es-PE')} de más.${nota} Duplicado = mismo modelo, misma categoría y misma caja al milímetro.`,
-        claves: malas.map(inventoryRowKey), tabla: malas.length ? tablaPor(malas, [{ tipo: 'disciplina' }, { tipo: 'categoria' }], ctx) : null, aislar: false };
+    return conCabeza({ tipo: 'cifra', entendi: entendido(intento),
+        claves: malas.map(inventoryRowKey), tabla: malas.length ? tablaPor(malas, [{ tipo: 'disciplina' }, { tipo: 'categoria' }], ctx) : null, aislar: false },
+        `${plural(repetidos.length, 'sitio', 'sitios')} con elementos duplicados: ${plural(malas.length, 'elemento', 'elementos')}, ${sobran.toLocaleString('es-PE')} de más.`,
+        nota, 'Duplicado = mismo modelo, misma categoría y misma caja al milímetro.');
 }
 
 /** «¿Qué tengo seleccionado?»: las propiedades principales de uno, o una lista si son varios. */
