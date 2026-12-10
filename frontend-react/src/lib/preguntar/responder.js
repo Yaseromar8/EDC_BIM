@@ -45,6 +45,7 @@ const PRINCIPALES = [
 const vacio = v => v === undefined || v === null || (Array.isArray(v) ? !v.some(x => String(x ?? '').trim()) : String(v).trim() === '');
 const urnSegura = u => String(u ?? '').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const SIN = '(sin valor)';
+const GRIS_DE_OTROS = '#9CA3AF';   // fuera de la paleta de Filtros: «los demás» al pintar por grupos
 const nombreCorto = clave => String(clave).split('::').pop();
 const plural = (n, uno, varios) => `${n.toLocaleString('es-PE')} ${n === 1 ? uno : varios}`;
 const lista = (xs, y = 'y') => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} ${y} ${xs[xs.length - 1]}`);
@@ -327,12 +328,88 @@ const TEMA = { interferencias: 'interferencias entre elementos', 'geometría': '
  *   tabla?:{columnas:string[], filas:{celdas:string[], claves:string[]}[]}, aislar?:boolean, dudas?:object[], pide?:object}}
  */
 export function responder(intento, filas, ctx, op = {}) {
-    if (intento.porcentaje && !['noPuedo', 'nada'].includes(intento.accion) && !intento.dudas?.length) return porcentaje(intento, filas, ctx, op);
-    const r = responderBase(intento, filas, ctx, op);
+    if (intento.porcentaje && !['noPuedo', 'nada'].includes(intento.accion) && !intento.dudas?.length) {
+        const r = porcentaje(intento, filas, ctx, op);
+        return r.tipo === 'cifra' ? rematar(intento, r, filas, ctx, { repetidas: false }) : r;
+    }
+    let r = responderBase(intento, filas, ctx, op);
     if (r.tipo !== 'cifra') return r;
     if (intento.orden?.objetivo === 'grupos' && r.tabla?.filas?.length) ordenarGrupos(intento, r);
-    if (intento.accion === 'colorear' || intento.tambien?.includes('colorear')) return pintar(intento, r);
-    return r;
+    if (intento.accion === 'colorear' || intento.tambien?.includes('colorear')) r = pintar(intento, r);
+    return r.tipo === 'cifra' ? rematar(intento, r, filas, ctx) : r;
+}
+
+// ── Lo que lleva TODA cifra (10-dic-2026, docs/visor/89 §7) ─────────────────────────────────────────────────────────
+// Las órdenes que se hicieron en el visor, los elementos que están dos veces (en dos modelos) y los parámetros que se
+// revisaron. Va aquí, al final, para que ninguna forma de respuesta (ordenar, pintar, porcentaje) se lo salte.
+function rematar(intento, r, filas, ctx, { repetidas = true } = {}) {
+    const hay = (r.claves?.length || 0) > 0;
+    const ocultos = hay && (intento.accion === 'ocultar' || intento.tambien?.includes('ocultar'));
+    const aislados = hay && !ocultos && r.aislar && !(intento.color && r.pintar);   // con color, ya lo dice la cifra
+    const hecho = [ocultos ? 'Ocultos en el visor.' : '', aislados ? 'Aislados en el visor.' : '',
+        intento.tambien?.includes('planta') ? 'Vista en planta.' : ''];
+    return conCabeza(r, r.cabeza ?? r.texto, ...hecho, ...(r.notas || []),
+        repetidas ? notaDeRepetidas(r.claves, filas, ctx, intento.accion === 'sumar' && intento.orden?.objetivo !== 'elementos') : '', notaDeParametros(intento, ctx));
+}
+
+/** El número con el mismo formato que el resto (miles con coma, decimales según tamaño, m³ y no m^3). */
+export function textoDeValor(raw) {
+    const v = leerValor(raw);
+    return v.tipo === 'numero' ? `${formatearNumero(v.num)}${v.unidad ? ` ${v.unidad}` : ''}` : String(raw ?? '').trim();
+}
+
+// El mismo elemento de Revit (mismo UniqueId) en dos modelos del frente: en el hospital, 2.739 (pilares de ST-400010
+// que también están en ST-101010). La cifra los cuenta dos veces, como la Planilla; se dice cuántos y cuánto sería sin
+// repetir. Se calcula una vez por inventario.
+const repetidasDe = new WeakMap();
+function repetidasEntreModelos(filas, ctx) {
+    if (repetidasDe.has(filas)) return repetidasDe.get(filas);
+    const idDe = f => f.external_id ?? f.externalId ?? null;
+    const modelos = new Map();
+    for (const f of filas) {
+        const id = idDe(f); if (!id) continue;
+        const m = ctx.urnDe(f); const s = modelos.get(id);
+        if (!s) modelos.set(id, m); else if (s !== m) modelos.set(id, s instanceof Set ? s.add(m) : new Set([s, m]));
+    }
+    const rep = new Map();
+    for (const f of filas) {
+        const id = idDe(f); const s = id ? modelos.get(id) : null;
+        if (s instanceof Set) rep.set(inventoryRowKey(f), { id, nombre: f.Name, archivo: ctx.valorDe(f, '@archivo') });
+    }
+    repetidasDe.set(filas, rep);
+    return rep;
+}
+function notaDeRepetidas(claves, filas, ctx, esSuma) {
+    if (!claves?.length || !Array.isArray(filas)) return '';
+    const rep = repetidasEntreModelos(filas, ctx);
+    if (!rep.size) return '';
+    const porId = new Map();
+    for (const k of claves) { const x = rep.get(k); if (!x) continue; if (!porId.has(x.id)) porId.set(x.id, []); porId.get(x.id).push(x); }
+    const dobles = [...porId.values()].filter(g => g.length > 1);
+    const sobran = dobles.reduce((s, g) => s + g.length - 1, 0);
+    if (!sobran) return '';
+    const ej = dobles[0];
+    return `${plural(sobran, 'elemento está', 'elementos están')} dos veces: el mismo elemento de Revit en dos modelos `
+        + `(por ejemplo ${ej[0].nombre ?? ej[0].id}, en ${lista([...new Set(ej.map(x => x.archivo))])}). `
+        + `${esSuma ? 'La suma los cuenta dos veces, como la Planilla; sin repetir serían' : 'Sin repetir serían'} ${plural(claves.length - sobran, 'elemento', 'elementos')}.`;
+}
+
+/** «Parámetros revisados: …»: las columnas que decidieron la cifra, escritas enteras, y cómo se leen nivel, categoría y disciplina. */
+function notaDeParametros(intento, ctx) {
+    const cols = [];
+    const poner = k => { if (k && !cols.includes(k)) cols.push(k); };
+    if (intento.revision?.tipo === 'vacio') poner(intento.revision.parametro);
+    if (intento.revision?.tipo === 'sinPartida') poner(ctx.clavePartida);
+    for (const f of intento.filtros || []) if (['valor', 'medida', 'comparar', 'contiene', 'conDato'].includes(f.tipo)) poner(f.clave);
+    if (['sumar'].includes(intento.accion) || intento.orden?.objetivo === 'elementos') poner(intento.medida?.clave);
+    for (const g of intento.grupos || []) if (g.tipo === 'campo') poner(g.clave);
+    const usa = tipo => (intento.filtros || []).some(f => f.tipo === tipo) || (intento.grupos || []).some(g => g.tipo === tipo);
+    const partes = cols.map(k => `«${k}»`);
+    if (usa('nivel') || intento.revision?.tipo === 'sinNivel') partes.push(`nivel = el primer dato de ${lista(ctx.clavesNivel.map(nombreCorto), 'o')}`);
+    if (usa('categoria') && ctx.claveCategoria) partes.push(ctx.claveCategoria.startsWith('__') ? 'categoría de Revit' : `categoría = «${ctx.claveCategoria}»`);
+    if (usa('modelo') || usa('disciplina')) partes.push('disciplina = el código del nombre del archivo (-AR-, -ST-…)');
+    if (usa('texto')) partes.push('texto buscado en el nombre y el tipo');
+    return partes.length ? `Parámetros revisados: ${partes.join('; ')}.` : '';
 }
 
 function responderBase(intento, filas, ctx, { cajaDe = null, catalogoDe = null } = {}) {
@@ -384,11 +461,16 @@ function responderBase(intento, filas, ctx, { cajaDe = null, catalogoDe = null }
             if (conUnidad) return { tipo: 'pide', texto: `«${nombreCorto(f.clave)}» lleva unidades. ¿${f.num} en qué unidad?`, pide: { tipo: 'unidad', num: f.num, escrito: f.escrito } };
         }
     }
-    const de = filtrar(base, intento.filtros.filter(f => DE_VALOR.includes(f.tipo)), ctx);
+    const deValor = intento.filtros.filter(f => DE_VALOR.includes(f.tipo));
+    const de = filtrar(base, deValor, ctx);
+    // La condición la cumplen todos («muros sin comentarios» cuando ningún muro tiene comentario): la cifra es el total y se dice.
+    const todos = deValor.some(f => f.tipo !== 'claves') && de.length && de.length === base.length
+        ? `Todos los ${plural(de.length, 'elemento', 'elementos')} cumplen la condición: no quitó ninguno.` : '';
+    const conTodos = r => (todos && r.tipo === 'cifra' ? conCabeza(r, r.cabeza ?? r.texto, ...(r.notas || []), todos) : r);
 
     if (intento.accion === 'catalogo') return catalogo(intento, de, ctx, catalogoDe);
-    if (intento.orden?.objetivo === 'elementos') return ordenarElementos(intento, de, ctx);
-    if (intento.accion === 'revisar') return revisar(intento, de, ctx, cajaDe);
+    if (intento.orden?.objetivo === 'elementos') return conTodos(ordenarElementos(intento, de, ctx));
+    if (intento.accion === 'revisar') return conTodos(revisar(intento, de, ctx, cajaDe));
 
     if (intento.accion === 'sumar') {
         const campo = intento.medida?.clave;
@@ -398,7 +480,7 @@ function responderBase(intento, filas, ctx, { cajaDe = null, catalogoDe = null }
         const nota = r.sinDato ? ` ${plural(r.sinDato, 'elemento no tiene', 'elementos no tienen')} dato.` : '';
         return conCabeza({ tipo: 'cifra', entendi: entendido(intento, { campo, diametro }),
             claves: de.map(inventoryRowKey), tabla: intento.grupos.length ? tablaPor(de, intento.grupos, ctx, campo, intento.orden) : null,
-            aislar: intento.tambien.includes('aislar') }, `${total} en ${plural(r.conDato, 'elemento', 'elementos')}.`, nota, notaDeMedida(intento, de, base));
+            aislar: intento.tambien.includes('aislar') }, `${total} en ${plural(r.conDato, 'elemento', 'elementos')}.`, nota, notaDeMedida(intento, de, base), todos);
     }
 
     // contar / aislar / ocultar / colorear: el recuento siempre, y la tabla si se agrupa.
@@ -406,13 +488,13 @@ function responderBase(intento, filas, ctx, { cajaDe = null, catalogoDe = null }
         const t = tablaPor(de, intento.grupos, ctx, null, intento.orden);
         const g = intento.grupos[0];
         return conCabeza({ tipo: 'cifra', entendi: entendido(intento), claves: de.map(inventoryRowKey), tabla: t, aislar: false },
-            `${plural(t.filas.length, nombreDeGrupo(g).toLowerCase(), pluralDeGrupo(g))}, con ${plural(de.length, 'elemento', 'elementos')} en total.`);
+            `${plural(t.filas.length, nombreDeGrupo(g).toLowerCase(), pluralDeGrupo(g))}, con ${plural(de.length, 'elemento', 'elementos')} en total.`, todos);
     }
     // 0 con un filtro de medida: se dice qué medidas hay, para que el cero se pueda comprobar.
     return conCabeza({ tipo: 'cifra', entendi: entendido(intento, { diametro }),
         claves: de.map(inventoryRowKey), tabla: intento.grupos.length ? tablaPor(de, intento.grupos, ctx, null, intento.orden) : null,
         aislar: ['aislar', 'ocultar'].includes(intento.accion) || intento.tambien.includes('aislar') },
-        `${plural(de.length, 'elemento', 'elementos')}.`, notaDeMedida(intento, de, base));
+        `${plural(de.length, 'elemento', 'elementos')}.`, notaDeMedida(intento, de, base), todos);
 }
 
 /**
@@ -436,22 +518,23 @@ function notaDeMedida(intento, de, base) {
 function revisar(intento, de, ctx, cajaDe) {
     const grupos = intento.grupos.length ? intento.grupos : [{ tipo: 'disciplina' }, { tipo: 'categoria' }];
     const tipo = intento.revision.tipo;
-    const resultado = (malas, criterio) => conCabeza({
+    const resultado = (malas, criterio = '') => conCabeza({
         tipo: 'cifra', entendi: entendido(intento),
         claves: malas.map(inventoryRowKey), tabla: malas.length ? tablaPor(malas, grupos, ctx, null, intento.orden) : null, aislar: intento.tambien.includes('aislar'),
-    }, `${plural(malas.length, 'elemento', 'elementos')} de ${de.length.toLocaleString('es-PE')}.`, criterio);
+    }, `${plural(malas.length, 'elemento', 'elementos')} de ${de.length.toLocaleString('es-PE')}.`, criterio,
+        malas.length && malas.length === de.length ? `Ninguno de los ${plural(de.length, 'elemento', 'elementos')} tiene ese dato: son todos.` : '');
     if (tipo === 'vacio') {
         const p = intento.revision.parametro;
         if (!p) return { tipo: 'pide', texto: '¿Qué parámetro reviso?', pide: { tipo: 'parametro' } };
-        return resultado(de.filter(f => vacio(f[p])), `Se mira la columna ${p}.`);
+        return resultado(de.filter(f => vacio(f[p])));
     }
     if (tipo === 'sinNivel') {
         if (!ctx.clavesNivel.length) return { tipo: 'aviso', texto: 'Este frente no tiene ninguna columna de nivel (Nivel, Nivel base, Restricción de base, Nivel de referencia…).' };
-        return resultado(de.filter(f => ctx.nivelDe(f) === null), `Se miran: ${ctx.clavesNivel.map(nombreCorto).join(', ')}.`);
+        return resultado(de.filter(f => ctx.nivelDe(f) === null));
     }
     if (tipo === 'sinPartida') {
         if (!ctx.clavePartida) return { tipo: 'pide', texto: 'No encontré la columna del código de partida. ¿Cuál es?', pide: { tipo: 'parametro' } };
-        return resultado(de.filter(f => vacio(f[ctx.clavePartida])), `Se mira la columna ${ctx.clavePartida}.`);
+        return resultado(de.filter(f => vacio(f[ctx.clavePartida])));
     }
     if (tipo === 'nivelesMal') return nivelesMalEscritos(de, ctx, intento);
     if (tipo === 'duplicados') {
@@ -512,7 +595,7 @@ export function responderSeleccion(sel, ctx) {
         const filasTabla = [['Nombre', f.Name ?? '—'], ['Categoría', cat(f)], ['Nivel', ctx.nivelDe(f) ?? '—'], ['Modelo', ctx.valorDe(f, '@archivo')], ['Disciplina', ctx.valorDe(f, '@modelo')],
             ...(ctx.clavePartida ? [['Código de partida', ctx.valorDe(f, ctx.clavePartida) ?? '—']] : []),
             ...ctx.principales.map(([n, k]) => [n, ctx.valorDe(f, k)]).filter(([, x]) => x !== null)]
-            .map(([n, x]) => ({ celdas: [n, String(x)], claves }));
+            .map(([n, x]) => ({ celdas: [n, textoDeValor(x)], claves }));
         return { tipo: 'cifra', entendi: 'Lo seleccionado', texto: `1 elemento seleccionado: ${f.Name ?? cat(f)}.`, claves,
             tabla: { columnas: ['Propiedad', 'Valor'], filas: filasTabla }, aislar: false };
     }
@@ -544,7 +627,7 @@ function ordenarGrupos(intento, r) {
     else cabeza = `${plural(filas.length, nombreDeGrupo(g).toLowerCase(), pluralDeGrupo(g))}, de ${dir === 'desc' ? 'más a menos' : 'menos a más'}.`;
     const empates = limite && filas.length > limite && filas[limite].v === filas[limite - 1].v;
     Object.assign(r, conCabeza(r, cabeza, `${limite === 1 ? `${nombreDeGrupo(g)} con` : `${mayuscula(pluralDeGrupo(g))} con`} ${que}${limite ? '' : ''}.`,
-        empates ? 'Hay empate con el siguiente de la tabla.' : ''));
+        empates ? 'Hay empate con el siguiente de la tabla.' : '', ...(r.notas || [])));
     r.claves = top.flatMap(f => f.claves);
     r.tabla.resaltadas = top.length;
 }
@@ -559,14 +642,14 @@ function ordenarElementos(intento, de, ctx) {
     const top = limite ? con.slice(0, limite) : con;
     const cat = f => (ctx.claveCategoria ? ctx.valorDe(f, ctx.claveCategoria) : null) ?? '—';
     const nombre = nombreCorto(campo);
-    const valorTexto = f => String(f[campo]).trim();
+    const valorTexto = f => textoDeValor(f[campo]);
     const cabeza = top.length === 1
         ? `${valorTexto(top[0][0])}: ${top[0][0].Name ?? cat(top[0][0])}.`
         : `${plural(top.length, 'elemento', 'elementos')}, de ${valorTexto(top[0][0])} a ${valorTexto(top[top.length - 1][0])}.`;
     const sinDato = de.length - con.length;
     return conCabeza({ tipo: 'cifra', entendi: entendido(intento, { campo }), claves: top.map(([f]) => inventoryRowKey(f)),
         aislar: ['aislar', 'ocultar'].includes(intento.accion) || intento.tambien.includes('aislar'),
-        tabla: { columnas: ['Nombre', 'Categoría', 'Nivel', nombre], filas: top.map(([f]) => ({ celdas: [f.Name ?? '—', cat(f), ctx.nivelDe(f) ?? '—', valorTexto(f)], claves: [inventoryRowKey(f)] })) } },
+        tabla: { columnas: ['Nombre', 'Categoría', 'Nivel', 'Modelo', nombre], filas: top.map(([f]) => ({ celdas: [f.Name ?? '—', cat(f), ctx.nivelDe(f) ?? '—', ctx.valorDe(f, '@archivo') ?? '—', valorTexto(f)], claves: [inventoryRowKey(f)] })) } },
     cabeza, `Ordenados por ${nombre}, de ${dir === 'desc' ? 'mayor a menor' : 'menor a mayor'}.`, sinDato ? `${plural(sinDato, 'elemento no tiene', 'elementos no tienen')} dato y no entran.` : '');
 }
 
@@ -598,18 +681,30 @@ function porcentaje(intento, filas, ctx, op) {
 /** Pintar: un color fijo para el resultado, o uno por grupo con la paleta de Filtros (la leyenda es la tabla). */
 function pintar(intento, r) {
     if (intento.color) {
-        return { ...conCabeza(r, `${plural(r.claves?.length || 0, 'elemento pintado', 'elementos pintados')} de ${intento.color.nombre}.`, ...(r.notas || [])),
+        const n = r.claves?.length || 0;
+        const hecho = r.aislar && n ? (n === 1 ? 'aislado y pintado' : 'aislados y pintados') : (n === 1 ? 'pintado' : 'pintados');
+        return { ...conCabeza(r, `${plural(n, 'elemento', 'elementos')} ${hecho} de ${intento.color.nombre}.`, ...(r.notas || [])),
             pintar: [{ hex: intento.color.hex, claves: r.claves || [] }] };
     }
     if (!r.tabla?.filas?.length || !intento.grupos.length) {
         return { tipo: 'pide', texto: '¿De qué color, o por qué? Por ejemplo: «de rojo», «por nivel», «por disciplina», «por tipo».', pide: { tipo: 'color' } };
     }
-    const colores = r.tabla.filas.map((_, i) => PALETA_DE_FILTROS[i % PALETA_DE_FILTROS.length]);
+    // Más grupos que colores (218 tipos de columna, 14 colores): los primeros de la tabla llevan color propio y el resto
+    // va en un solo gris. Repetir colores dejaba la leyenda sin sentido (10-dic-2026).
+    const filasT = r.tabla.filas;
+    const sobran = filasT.length > PALETA_DE_FILTROS.length;
+    const propios = sobran ? PALETA_DE_FILTROS.length - 1 : filasT.length;
+    const colores = filasT.map((_, i) => (i < propios ? PALETA_DE_FILTROS[i] : GRIS_DE_OTROS));
     const g = intento.grupos[0];
-    const repetidos = r.tabla.filas.length > PALETA_DE_FILTROS.length ? ` Hay más ${pluralDeGrupo(g)} que colores (${PALETA_DE_FILTROS.length}): algunos se repiten.` : '';
-    return { ...conCabeza(r, `Pintado por ${nombreDeGrupo(g).toLowerCase()}: ${plural(r.tabla.filas.length, 'color', 'colores')}, ${plural(r.tabla.filas.reduce((s, f) => s + f.claves.length, 0), 'elemento', 'elementos')}.`,
-        `La tabla es la leyenda; los colores son los de Filtros.${repetidos}`),
-    tabla: { ...r.tabla, colores }, pintar: r.tabla.filas.map((f, i) => ({ hex: colores[i], claves: f.claves })) };
+    const enGris = filasT.slice(propios);
+    const nGris = enGris.reduce((s, f) => s + f.claves.length, 0);
+    const nota = sobran ? `Hay ${plural(filasT.length, nombreDeGrupo(g).toLowerCase(), pluralDeGrupo(g))} y ${PALETA_DE_FILTROS.length} colores: `
+        + `los ${propios} primeros de la tabla llevan color propio y los otros ${plural(enGris.length, nombreDeGrupo(g).toLowerCase(), pluralDeGrupo(g))} (${plural(nGris, 'elemento', 'elementos')}) van en gris.` : '';
+    const total = filasT.reduce((s, f) => s + f.claves.length, 0);
+    return { ...conCabeza(r, `Pintado por ${nombreDeGrupo(g).toLowerCase()}: ${plural(sobran ? propios + 1 : filasT.length, 'color', 'colores')}, ${plural(total, 'elemento', 'elementos')}.`,
+        `La tabla es la leyenda; los colores son los de Filtros.`, nota, ...(r.notas || [])),
+    tabla: { ...r.tabla, colores },
+    pintar: [...filasT.slice(0, propios).map((f, i) => ({ hex: colores[i], claves: f.claves })), ...(nGris ? [{ hex: GRIS_DE_OTROS, claves: enGris.flatMap(f => f.claves) }] : [])] };
 }
 
 /**

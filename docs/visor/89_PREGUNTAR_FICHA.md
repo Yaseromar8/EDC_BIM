@@ -1,6 +1,6 @@
 # 89 · Preguntar: piezas generales de gramática y la ficha (consulta estructurada)
 
-10-dic-2026 · **COMMITEADO encima de `82664a9b` (lo publicado hoy), SIN EMPUJAR.** «Nada se publica sin mi autorización.»
+10-dic-2026 · §1–§6 en `9bd79a47` (empujado). §7 commiteado encima, **SIN EMPUJAR**. «Nada se publica sin mi autorización.»
 
 ## 1 · Qué se pidió
 
@@ -274,3 +274,35 @@ Añadidos por los cuatro puntos del §5:
 - `frontend-react/src/App.jsx`: solo el oyente `filter-intent-colors`. El WIP ajeno no entra.
 
 `dist-banco/` y `vite.banco.config.js` no se commitean.
+
+## 7 · Parte 0: lo que faltaba (10-dic-2026, segundo commit)
+
+Todo va en `responder.js`, en una función final (`rematar`) por la que pasa toda cifra. Así ninguna forma de respuesta
+(ordenar, pintar, porcentaje) se lo salta. Antes, «los 3 niveles con más muros sin comentarios» perdía la nota del
+parámetro al ordenar.
+
+| Punto | Antes | Ahora |
+|---|---|---|
+| Repetidos entre modelos | No se decía. El top 10 de volumen salía con los pilares dos veces. | «N elementos están dos veces: el mismo elemento de Revit en dos modelos (por ejemplo …, en ST-400010 y ST-101010). Sin repetir serían M.» La cifra sigue contando filas, igual que la Planilla. La tabla de «los N de mayor …» trae la columna Modelo. |
+| Parámetro revisado | Solo en algunas revisiones («Se mira la columna …»). | Siempre: «Parámetros revisados: «Cotas::Área»; nivel = el primer dato de Nivel, Nivel base…; categoría de Revit.» |
+| Condición que cumplen todos | 53.148 «muros sin comentarios» sin decir que son todos los muros. | «Ninguno de los 53,148 elementos tiene ese dato: son todos.» Para filtros de valor: «Todos los N elementos cumplen la condición: no quitó ninguno.» |
+| Más grupos que colores | 218 tipos con 14 colores repetidos: la leyenda no servía. | Los 13 primeros de la tabla con color propio y el resto en un solo gris (#9CA3AF, fuera de la paleta), con la nota que lo dice. |
+| Dos órdenes | «267 elementos pintados de azul.» (no decía que también aisló) | «267 elementos aislados y pintados de azul.» Con contar/sumar: «Aislados en el visor.», «Ocultos en el visor.», «Vista en planta.» |
+| Formato de números | La tabla de «las 10 de mayor …» mostraba el valor crudo, «22.901 m^3». | Todo pasa por el mismo formato de la Planilla (`formatearNumero`): miles con coma; 3 decimales bajo 1, 2 hasta 1.000 y 1 por encima; m³ y m², nunca ^. Porcentajes con un decimal. |
+
+**Comprobado en el hospital** (banco :5181, contando aparte):
+
+- «columnas del piso 4»: 286, y la nota «143 elementos están dos veces». Contado aparte: 286 filas, **143 UniqueId
+  distintos**, 143 en ST-400010 y 143 en ST-101010. Las columnas del cuarto nivel están enteras en los dos modelos de
+  estructuras. **Es un dato a revisar en los modelos.**
+- «pinta las columnas del primer nivel por tipo»: 218 tipos, 14 colores. El visor tiene **1.907 piezas en gris y 2.904
+  de color = 4.811**, que es el total de la respuesta.
+- «las 10 columnas de mayor volumen»: «de 22.9 m³ a 19.34 m³», 4 repetidos, «sin repetir serían 6».
+- «aísla los muros del tercer piso con área entre 10 y 20 m2 y píntalos de azul»: «267 elementos aislados y pintados
+  de azul.»
+- «cuenta las puertas del segundo nivel y aíslalas»: «146 elementos. Aislados en el visor.»
+
+Bancos: preguntar.entender 45/45, preguntar.responder 6012/6012 (ficha distinta 0), preguntar.piezas 2159/2159,
+eslint limpio. Ningún banco dependía de los textos cambiados.
+
+Ficheros de este commit: `frontend-react/src/lib/preguntar/responder.js` y este documento.
