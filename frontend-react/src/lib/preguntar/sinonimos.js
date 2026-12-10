@@ -65,6 +65,8 @@ export const GRUPOS_DE_DISCIPLINAS = [
 // QUÉ HACER. Verbos y frases de cada orden. Si hay varias, manda la primera de esta lista y las demás van a `tambien`.
 // «cuántos» cuenta; una medida (volumen, longitud…) convierte el contar en sumar.
 export const ORDENES = [
+    { accion: 'quitarColores', frases: ['quita los colores', 'quitar los colores', 'quita colores', 'quitar colores', 'quita el color', 'sin colores',
+        'borra los colores', 'borrar colores', 'limpia los colores', 'limpiar colores', 'elimina los colores', 'resetea los colores'] },
     { accion: 'mostrarTodo', frases: ['muestra todo', 'mostrar todo', 'muestrame todo', 'ver todo', 'todo el modelo', 'quita los filtros',
         'quitar filtros', 'quita filtros', 'limpia los filtros', 'limpiar filtros', 'reinicia', 'reset', 'restablece', 'show all'] },
     { accion: 'seleccionado', frases: ['que tengo seleccionado', 'tengo seleccionado', 'lo seleccionado', 'seleccion actual', 'la seleccion',
@@ -116,7 +118,98 @@ export const REVISIONES = [
         'superpuestos', 'superpuestas']],
 ];
 export const PALABRAS_DE_VACIO = ['vacios', 'vacias', 'vacio', 'vacia', 'en blanco', 'sin llenar', 'sin dato', 'sin datos', 'sin valor',
-    'sin rellenar', 'no tienen', 'no tiene', 'sin'];
+    'sin rellenar', 'sin informacion', 'sin info', 'no tienen', 'no tiene', 'no tengan', 'no tenga', 'no contienen', 'no contengan',
+    'no llevan', 'no lleven', 'sin'];
+// Lo que puede ir entre «no tiene» y la columna: «no tengan información en comentarios».
+export const GENERICAS_DE_DATO = ['informacion', 'info', 'dato', 'datos', 'valor', 'valores', 'nada', 'contenido'];
+
+// COLUMNAS POR SU NOMBRE COMÚN. Cómo se llama en Revit (castellano e inglés) lo que el usuario dice «tipo», «familia»…
+// Se mira primero la que tiene datos en los elementos de la pregunta (CS_SECHURA: «Datos de identidad::Tipo» tiene 246
+// elementos y «Nombre de tipo» 283.672; «muros por tipo» salía todo «(sin valor)», 10-dic). `@familia` es el nombre
+// del elemento sin su id («Muro básico [10381939]» → «Muro básico»).
+export const COLUMNAS_COMUNES = [
+    { nombre: 'tipo', plural: 'tipos', formas: ['tipo', 'tipos', 'nombre de tipo', 'type', 'types'],
+        claves: ['Datos de identidad::Nombre de tipo', 'Identity Data::Type Name', 'Otros::Tipo', 'Other::Type', 'Datos de identidad::Tipo'] },
+    { nombre: 'familia', plural: 'familias', formas: ['familia', 'familias', 'family'], claves: ['@familia'] },
+    { nombre: 'comentarios', plural: 'comentarios', formas: ['comentarios', 'comentario', 'comments'],
+        claves: ['Datos de identidad::Comentarios', 'Identity Data::Comments'] },
+    { nombre: 'marca de tipo', plural: 'marcas de tipo', formas: ['marca de tipo', 'marcas de tipo', 'type mark'],
+        claves: ['Datos de identidad::Marca de tipo', 'Identity Data::Type Mark'] },
+    { nombre: 'marca', plural: 'marcas', formas: ['marca', 'marcas', 'mark'], claves: ['Datos de identidad::Marca', 'Identity Data::Mark'] },
+    { nombre: 'material', plural: 'materiales', formas: ['material', 'materiales'],
+        claves: ['Materiales y acabados::Material estructural', 'Materials and Finishes::Structural Material', 'Materiales y acabados::Material',
+            'Mecánica::Material', 'Otra::Material', 'Datos de identidad::Material'] },
+    { nombre: 'sistema', plural: 'sistemas', formas: ['sistema', 'sistemas', 'tipo de sistema'],
+        claves: ['Mecánica::Tipo de sistema', 'Mechanical::System Type', 'Mecánica::Clasificación de sistema', 'Mechanical::System Classification',
+            'Datos de identidad::CGM_Sistema', 'Datos de identidad::Sistema', 'Mecánica::Sistema'] },
+    { nombre: 'descripción', plural: 'descripciones', formas: ['descripcion', 'descripciones'],
+        claves: ['Datos de identidad::Descripción', 'Identity Data::Description'] },
+];
+
+// NEGAR. La palabra niega el filtro que la sigue («que no son de estructuras», «excepto los del nivel 1»).
+export const NEGACIONES = ['no', 'ni', 'excepto', 'salvo', 'menos', 'excluyendo', 'quitando', 'sin contar', 'sin incluir', 'aparte de'];
+// Lo que puede ir entre la negación y lo negado.
+export const PUENTE_DE_NEGACION = ['son', 'sea', 'sean', 'es', 'esta', 'estan', 'este', 'esten', 'de', 'del', 'los', 'las', 'el', 'la', 'lo', 'en',
+    'que', 'pertenecen', 'pertenece', 'pertenezcan', 'a', 'al'];
+
+// COMPARAR UN NÚMERO. «volumen mayor a 2 m3», «más de 3 m», «entre 1 y 2 m3». `entre` lleva dos números.
+export const COMPARADORES = [
+    ['>=', ['mayor o igual a', 'mayor o igual que', 'mayores o iguales a', 'al menos', 'como minimo']],
+    ['<=', ['menor o igual a', 'menor o igual que', 'menores o iguales a', 'como maximo']],
+    ['>', ['mayor a', 'mayor que', 'mayor de', 'mayores a', 'mayores que', 'mayores de', 'mas de', 'mas que', 'superior a', 'superiores a']],
+    ['<', ['menor a', 'menor que', 'menor de', 'menores a', 'menores que', 'menores de', 'menos de', 'menos que', 'inferior a', 'inferiores a']],
+    ['entre', ['entre']],
+];
+// Unidades de un comparador: a qué se refieren y su factor a la unidad base (m, m², m³, kg). «lineal» (mm, cm) sin
+// medida escrita: diámetro si los elementos lo tienen; si no, se pregunta.
+export const UNIDADES_DE_COMPARAR = {
+    m3: ['volumen', 1], 'metros cubicos': ['volumen', 1], 'metro cubico': ['volumen', 1], cm3: ['volumen', 1e-6],
+    m2: ['area', 1], 'metros cuadrados': ['area', 1], 'metro cuadrado': ['area', 1], cm2: ['area', 1e-4],
+    m: ['longitud', 1], ml: ['longitud', 1], metros: ['longitud', 1], metro: ['longitud', 1], cm: ['lineal', 0.01], mm: ['lineal', 0.001],
+    pulg: ['diametro', 0.0254], pulgada: ['diametro', 0.0254], pulgadas: ['diametro', 0.0254],
+    kg: ['peso', 1], kilos: ['peso', 1], kilogramos: ['peso', 1], t: ['peso', 1000], ton: ['peso', 1000], toneladas: ['peso', 1000],
+};
+
+// ORDENAR. «¿qué nivel tiene más tuberías?», «las 10 columnas de mayor volumen».
+export const ORDEN = { mas: 'desc', menos: 'asc', mayor: 'desc', menor: 'asc', mayores: 'desc', menores: 'asc', maximo: 'desc', minimo: 'asc' };
+export const PUENTE_DE_ORDEN = ['tiene', 'tienen', 'tenga', 'tengan', 'con', 'hay', 'que', 'es', 'son', 'el', 'la', 'los', 'las', 'de', 'del',
+    'cual', 'cuales', 'esta', 'estan', 'en', 'lleva', 'llevan'];
+
+// PORCENTAJE. «¿qué porcentaje de los elementos no tiene nivel?».
+export const PORCENTAJE = ['que porcentaje', 'cual es el porcentaje', 'porcentaje', 'por ciento', 'que proporcion', 'proporcion', 'que parte', '%'];
+
+// DÓNDE: por nivel. CATÁLOGO: qué parámetros tiene algo.
+export const DONDE = ['donde estan', 'donde esta', 'donde se ubican', 'donde se ubica', 'donde se encuentran', 'donde se encuentra', 'donde hay', 'donde'];
+export const CATALOGO = ['parametros', 'parametro', 'propiedades', 'propiedad', 'atributos', 'campos'];
+
+// SEGUIR la pregunta anterior. «¿y en el segundo nivel?», «aíslalas», «solo los de arquitectura».
+// Un verbo con pronombre pegado («aíslalas», «píntalos», «cuéntalas») actúa sobre lo de antes.
+export const VERBOS_CON_PRONOMBRE = {
+    aisla: 'aislar', aislar: 'aislar', muestra: 'aislar', mostrar: 'aislar', ensena: 'aislar', selecciona: 'aislar',
+    oculta: 'ocultar', ocultar: 'ocultar', esconde: 'ocultar', esconder: 'ocultar',
+    pinta: 'colorear', pintar: 'colorear', colorea: 'colorear', colorear: 'colorear',
+    cuenta: 'contar', contar: 'contar', suma: 'sumar', sumar: 'sumar',
+};
+export const DEMOSTRATIVOS = ['esos', 'esas', 'estos', 'estas', 'ellos', 'ellas', 'mismos', 'mismas', 'anteriores', 'anterior'];
+
+// COLORES para «píntalos de rojo». Hex de la paleta de Filtros cuando la tiene.
+export const COLORES = [
+    ['rojo', '#EF4444', ['rojo', 'roja', 'rojos', 'rojas']],
+    ['naranja', '#F97316', ['naranja', 'naranjas', 'anaranjado', 'anaranjada', 'anaranjados', 'anaranjadas']],
+    ['amarillo', '#EAB308', ['amarillo', 'amarilla', 'amarillos', 'amarillas']],
+    ['verde', '#10B981', ['verde', 'verdes']],
+    ['celeste', '#22D3EE', ['celeste', 'celestes', 'cian']],
+    ['azul', '#2563EB', ['azul', 'azules']],
+    ['morado', '#A855F7', ['morado', 'morada', 'morados', 'moradas', 'violeta', 'violetas', 'purpura', 'lila']],
+    ['rosado', '#EC4899', ['rosado', 'rosada', 'rosados', 'rosadas', 'rosa', 'rosas', 'fucsia']],
+    ['gris', '#9CA3AF', ['gris', 'grises', 'plomo']],
+    ['marrón', '#92400E', ['marron', 'marrones', 'cafe', 'cafes']],
+    ['negro', '#1F2937', ['negro', 'negra', 'negros', 'negras']],
+    ['blanco', '#F9FAFB', ['blanco', 'blanca', 'blancos', 'blancas']],
+];
+// La paleta con que Filtros da un color a cada valor (lib/filterVisualDriver.js, CLOSED: se copia, no se importa).
+export const PALETA_DE_FILTROS = ['#7e9bbd', '#F97316', '#10B981', '#F43F5E', '#A855F7', '#5f7fa3', '#EAB308',
+    '#EF4444', '#8B5CF6', '#EC4899', '#6366F1', '#14B8A6', '#84CC16', '#F59E0B'];
 
 // LO QUE NO SE CALCULA. Interferencias, geometría y normas: se dice que no, nunca se cuenta.
 export const NO_CALCULO = [
@@ -139,7 +232,15 @@ export const RELLENO = new Set([
     'podrias', 'porfa', 'favor', 'pls', 'please', 'todos', 'todas', 'todo', 'total', 'en total', 'the', 'of', 'in', 'all', 'pon',
     'poner', 'ponme', 'tambien', 'luego', 'despues', 'otra', 'vez', 'cual', 'cuales', 'como', 'actual', 'actuales', 'ahora',
     'aqui', 'ahi', 'alli', 'modelo cargado', 'frente', 'proyecto', 'obra', 'hola', 'gracias', 'ok', 'vista',
+    // 10-dic: palabras que frenaban frases de uso diario («aislame aquellos elementos…», «un color distinto por piso»).
+    'aquellos', 'aquellas', 'aquel', 'aquella', 'distinto', 'distinta', 'distintos', 'distintas', 'diferente', 'diferentes',
+    'cierto', 'cierta', 'ciertos', 'ciertas', 'ellos', 'ellas', 'mismos', 'mismas', 'cuyo', 'cuya', 'cuyos', 'cuyas',
 ]);
+// Palabras de la gramática: si quedan sin usar NO pueden ser una categoría (no se ofrece la lista de categorías).
+export const GRAMATICA = new Set(['porcentaje', 'proporcion', 'mas', 'menos', 'mayor', 'menor', 'mayores', 'menores', 'maximo', 'minimo',
+    'primero', 'primeros', 'primeras', 'ultimos', 'top', 'donde', 'parametros', 'propiedades', 'valores', 'valor', 'color', 'colores',
+    'entre', 'excepto', 'salvo', 'no', 'ni', 'cada', 'uno', 'una', 'cual', 'cuales', 'tengan', 'tenga', 'contengan', 'digan', 'dicen',
+    'informacion', 'nada', 'algo', 'igual', 'iguales', 'grande', 'grandes', 'pequeno', 'pequenos', 'nuevo', 'nuevos', 'nuevas']);
 // «hola»/«gracias» son relleno: una frase solo de relleno no da cifra («Escribe qué quieres…»), pero no se queja de ellas.
 
 // Unidades de longitud que se escriben con un número («4 pulgadas», «110 mm»), en milímetros.

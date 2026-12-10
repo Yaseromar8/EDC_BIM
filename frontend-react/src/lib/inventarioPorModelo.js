@@ -258,17 +258,32 @@ export function columnasQueFaltan(filas, claves) {
 }
 
 /**
+ * Los modelos donde estas columnas existen y aún no están en las filas (los que faltan tras una lectura cortada):
+ * [{ nombre, linaje }]. `soloFilas(fila)`: solo los modelos con alguna fila que cumple. Vacío si no es estrecho.
+ */
+export function modelosQueFaltan(filas, claves, soloFilas = null) {
+    const e = estrechoDelInventario(filas);
+    if (!e || !Array.isArray(claves) || !claves.length) return [];
+    return e.bloques
+        .filter(b => claves.some(k => b.catalogo.has(k) && !b.cargadas.has(k)))
+        .filter(b => !soloFilas || filas.slice(b.desde, b.hasta).some(soloFilas))
+        .map(b => ({ nombre: b.pieza?.nombre || b.pieza?.linaje || '(modelo sin nombre)', linaje: b.pieza?.linaje || null }));
+}
+
+/**
  * Que estas columnas (claves `Grupo::Nombre`) estén en las filas de un inventario ESTRECHO: pide al servidor solo las
  * que faltan, modelo a modelo, las escribe en las filas (lib/columnasADemanda.js) y sube la revisión del inventario.
  * Devuelve cuántas filas se tocaron (0 si ya estaban todas, si el inventario no es estrecho o si nadie las tiene).
  * Las peticiones de un mismo inventario van de una en una: dos pantallas que piden lo mismo no lo bajan dos veces.
  * Opciones (Preguntar, 8-dic-2026): `soloFilas(fila)` baja solo los modelos que tienen alguna fila que cumple (las
  * demás quedan sin bajar, como cualquier columna a demanda); `alAvanzar(hechos, total)` tras cada modelo.
+ * `senal` (AbortSignal, 10-dic-2026): quien pide puede cortar la lectura (Preguntar, con su tope de tiempo). Corta la
+ * petición en vuelo, no lanza más modelos y deja libre la cola; lo ya escrito queda escrito.
  */
-export function asegurarColumnas(filas, claves, { soloFilas = null, alAvanzar = null } = {}) {
+export function asegurarColumnas(filas, claves, { soloFilas = null, alAvanzar = null, senal = null } = {}) {
     const e = estrechoDelInventario(filas);
     if (!e || !Array.isArray(claves) || !claves.length) return Promise.resolve(0);
-    const trabajo = (e.cola || Promise.resolve()).catch(() => {}).then(() => pedirColumnas(e, filas, claves, { soloFilas, alAvanzar }));
+    const trabajo = (e.cola || Promise.resolve()).catch(() => {}).then(() => pedirColumnas(e, filas, claves, { soloFilas, alAvanzar, senal }));
     e.cola = trabajo;
     return trabajo;
 }
@@ -279,7 +294,7 @@ export function asegurarColumnas(filas, claves, { soloFilas = null, alAvanzar = 
 // después se avisa del error (como antes).
 export const MODELOS_A_LA_VEZ = 6;
 
-async function pedirColumnas(e, filas, claves, { soloFilas = null, alAvanzar = null } = {}) {
+async function pedirColumnas(e, filas, claves, { soloFilas = null, alAvanzar = null, senal = null } = {}) {
     const caja = await abrirCaja(e.cajas);
     let tocadas = 0;
     const escritas = new Set();
@@ -290,6 +305,7 @@ async function pedirColumnas(e, filas, claves, { soloFilas = null, alAvanzar = n
     const obrero = async () => {
         while (!fallo && siguiente < trabajos.length) {
             const t = trabajos[siguiente++];
+            if (senal?.aborted) { fallo ??= senal.reason || new Error('Lectura cortada.'); break; }
             try { await columnasDeUnModelo(t); } catch (error) { fallo ??= error; }
             alAvanzar?.(++hechos, trabajos.length);
         }
@@ -300,7 +316,7 @@ async function pedirColumnas(e, filas, claves, { soloFilas = null, alAvanzar = n
             const url = urlDePieza(e.base, b.pieza, 'columnas', lote);
             let r = caja ? await caja.match(url, { ignoreVary: true }).catch(() => null) : null;
             if (!r) {
-                r = await e.pedir(url, { cache: 'no-store', timeoutMs: 600000 });
+                r = await e.pedir(url, senal ? { cache: 'no-store', signal: senal } : { cache: 'no-store', timeoutMs: 600000 });
                 if (r.status === 409) throw new PiezaCaducada(b.pieza.nombre || b.pieza.linaje);
                 if (!r.ok) throw new Error(`No se pudo cargar una columna de ${b.pieza.nombre || b.pieza.linaje} (HTTP ${r.status}).`);
                 if (caja) await caja.put(url, r.clone()).catch(() => { /* caché llena: se bajará la próxima vez */ });

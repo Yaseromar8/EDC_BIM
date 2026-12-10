@@ -3,7 +3,7 @@
 // en el formato de backend/inventario_columnas.py. JUEZ: la carga completa de siempre.
 //   node frontend-react/pruebas/inventarioEstrecho.prueba.mjs
 import zlib from 'node:zlib';
-import { cargarInventarioPorModelo, asegurarColumnas, estrechoDelInventario, columnasSinBajar, clavesDeVistaV2, lectorConColumnas,
+import { cargarInventarioPorModelo, asegurarColumnas, estrechoDelInventario, columnasSinBajar, clavesDeVistaV2, lectorConColumnas, modelosQueFaltan,
          inventarioEstrechoActivo }
     from '../src/lib/inventarioPorModelo.js';
 import { inventoryRevision, clavesEscritasEnSitio } from '../src/lib/inventoryIdentity.js';
@@ -60,8 +60,10 @@ function columnas(filas, claves) {
 
 function servidor() {
     const s = { pedidas: [] };
-    s.pedir = async url => {
+    s.pedir = async (url, op = {}) => {
         s.pedidas.push(url);
+        // `colgar(url)`: ese pedido no contesta nunca, hasta que se corte su señal (lectura cortada).
+        if (s.colgar?.(url)) return new Promise((_, no) => op.signal?.addEventListener('abort', () => no(op.signal.reason)));
         const u = new URL(url);
         if (u.searchParams.has('modelos'))
             return Response.json({ modelos: [LA, LB].map(l => ({ scope_id: FRENTE, linaje: l, nombre: l === LA ? 'AR.rvt' : 'PL.rvt', huella: 'h' + l.slice(-1) })) });
@@ -113,6 +115,26 @@ caso('dos pantallas pidiendo lo mismo a la vez: no se baja dos veces',
 caso('cada modelo pide solo lo suyo', s.pedidas.filter(u => /vista=columnas/.test(u) && /AAAA/.test(u)).every(u => !/Tuber/.test(decodeURIComponent(u))));
 caso('sin inventario estrecho no hace nada', (await asegurarColumnas(completo.mappedData, ['Datos::Marca'])) === 0
     && estrechoDelInventario(completo.mappedData) === null);
+
+// ── Lectura cortada (10-dic-2026, Preguntar con tope): un modelo que no responde no deja la cola atascada ─────────
+{
+    const s3 = servidor();
+    const r3 = await cargar(s3, { estrecho: true });
+    s3.colgar = url => /vista=columnas/.test(url) && /BBBB/.test(url);   // el de PL no contesta
+    const corte = new AbortController();
+    const lectura = asegurarColumnas(r3.mappedData, ['Datos::Marca', 'Tubería::Diámetro'], { senal: corte.signal });
+    setTimeout(() => corte.abort(new Error('tope')), 30);
+    let error = null;
+    try { await lectura; } catch (e) { error = e; }
+    const faltan = modelosQueFaltan(r3.mappedData, ['Datos::Marca', 'Tubería::Diámetro']);
+    caso('cortar la lectura: falla con el motivo y dice qué modelo faltó', error?.message === 'tope'
+        && faltan.length === 1 && faltan[0].nombre === 'PL.rvt');
+    caso('...lo ya leído queda escrito', r3.mappedData.filter(f => f.source_lineage === LA).every(f => 'Datos::Marca' in f));
+    s3.colgar = null;
+    await asegurarColumnas(r3.mappedData, ['Datos::Marca', 'Tubería::Diámetro']);
+    caso('...la cola quedó libre: reintentar lee el que faltaba', modelosQueFaltan(r3.mappedData, ['Datos::Marca', 'Tubería::Diámetro']).length === 0);
+    caso('modelosQueFaltan: solo los modelos con filas que interesan', modelosQueFaltan(r3.mappedData, ['Nada::X']).length === 0);
+}
 
 // ── E3 · Vistas guardadas: sus columnas se piden antes de que el restaurador compruebe los filtros ──────────────
 {

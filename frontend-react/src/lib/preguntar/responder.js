@@ -10,10 +10,11 @@
 //   pide     falta un dato para responder (qué columna, qué unidad). Sin cifra.
 // Funciones puras: el panel (PreguntarPanel.jsx) hace lo que toca al visor (aislar, colorear, cámara).
 
-import { calcular, textoDeResultado, formatearNumero } from '../inventoryTabla.js';
+import { calcular, textoDeResultado, formatearNumero, leerValor } from '../inventoryTabla.js';
 import { agruparModelos } from '../gruposDeModelos.js';
 import { inventoryRowKey } from '../inventoryIdentity.js';
-import { UNIDADES_DE_LONGITUD } from './sinonimos.js';
+import { UNIDADES_DE_LONGITUD, PALETA_DE_FILTROS } from './sinonimos.js';
+import { normalizar } from './texto.js';
 import { gruposDeNiveles } from './niveles.js';
 
 export const CLAVES_DE_CATEGORIA = ['Standard::Revit Category', '__category__::__category__', 'Revit Category', 'Category'];
@@ -68,6 +69,8 @@ export function contextoDelFrente({ claves = [], modelos = [] } = {}) {
         if (propId === '@nivel') return nivelDe(f);
         if (propId === '@modelo') return disciplina.get(urnDe(f)) ?? 'Otros';
         if (propId === '@archivo') return archivo.get(urnDe(f)) ?? 'Otros';
+        if (propId === '@nombre') return vacio(f.Name) ? null : String(f.Name).trim();
+        if (propId === '@familia') return vacio(f.Name) ? null : String(f.Name).replace(/\s*\[\d+\]\s*$/, '').trim() || null;
         const v = f[propId];
         return vacio(v) ? null : String(v).trim();
     };
@@ -93,11 +96,12 @@ export function valoresDelFrente(filas, ctx) {
 /** Columnas con el mismo nombre en otro grupo («Cotas::Pendiente» y «Restricciones::Pendiente»). */
 const hermanas = (clave, ctx) => (clave && clave.includes('::') ? (ctx.claves || []).filter(k => k !== clave && k.includes('::') && nombreCorto(k) === nombreCorto(clave)) : []);
 /** De varias columnas con el mismo nombre, la que tiene datos en ESTOS elementos (la que se nombró, si empatan). */
-function laQueTieneDatos(clave, filas, ctx) {
-    const hs = hermanas(clave, ctx);
-    if (!hs.length) return clave;
-    let mejor = clave, n = filas.filter(f => !vacio(f[clave])).length;
-    for (const h of hs) { const m = filas.filter(f => !vacio(f[h])).length; if (m > n) { mejor = h; n = m; } }
+function laQueTieneDatos(clave, filas, ctx, candidatas = null) {
+    const hs = [...new Set([...(candidatas || []), ...hermanas(clave, ctx)])].filter(h => h !== clave);
+    if (!hs.length || String(clave).startsWith('@')) return clave;
+    const conDatos = k => (k.startsWith('@') ? filas.filter(f => ctx.valorDe(f, k) !== null).length : filas.filter(f => !vacio(f[k])).length);
+    let mejor = clave, n = conDatos(clave);
+    for (const h of hs) { const m = conDatos(h); if (m > n) { mejor = h; n = m; } }
     return mejor;
 }
 
@@ -106,8 +110,14 @@ export function columnasQuePide(intento, ctx) {
     const k = new Set();
     if (intento.medida?.clave) k.add(intento.medida.clave);
     if (intento.revision?.parametro) k.add(intento.revision.parametro);
-    for (const g of intento.grupos || []) if (g.tipo === 'campo') k.add(g.clave);
-    for (const f of intento.filtros || []) if (f.tipo === 'valor') k.add(f.clave);
+    for (const c of intento.revision?.candidatas || []) k.add(c);
+    for (const g of intento.grupos || []) if (g.tipo === 'campo') { k.add(g.clave); for (const c of g.candidatas || []) k.add(c); }
+    for (const f of intento.filtros || []) {
+        if (['valor', 'comparar', 'contiene', 'conDato'].includes(f.tipo) && f.clave) k.add(f.clave);
+        for (const c of f.candidatas || []) k.add(c);
+        if (f.tipo === 'texto') for (const c of f.claves || []) k.add(c);
+        if (f.tipo === 'comparar' && ['diametro', 'lineal'].includes(f.alias) && !f.clave) for (const c of ctx.columnasDeDiametro.filter(c => RE_DIAMETRO_EXACTO.test(nombreCorto(c)))) k.add(c);
+    }
     for (const c of [...k]) for (const h of hermanas(c, ctx)) k.add(h);   // las del mismo nombre: se elige después
     // «de 4 pulgadas»: solo las columnas que se llaman Diámetro/Tamaño/Size, no las 171 que contienen la palabra
     // (CS_SECHURA: «Tamaño de conducto», «Diámetro de barra»…); columnaDeDiametro elige entre las que tienen datos.
@@ -121,7 +131,7 @@ export function columnasQuePide(intento, ctx) {
 
 /** Filtro por lo que ya está bajado (categoría, nivel, modelo): para bajar columnas solo de los modelos que hacen falta. */
 export function filtroBase(intento, ctx) {
-    const fs = (intento.filtros || []).filter(f => ['categoria', 'nivel', 'modelo'].includes(f.tipo) && f.valores?.length);
+    const fs = (intento.filtros || []).filter(f => ['categoria', 'nivel', 'modelo'].includes(f.tipo) && f.valores?.length && !f.negado);
     if (!fs.length) return null;
     const sets = fs.map(f => [f.tipo === 'categoria' ? ctx.claveCategoria : f.tipo === 'nivel' ? '@nivel' : '@modelo', new Set(f.valores)]);
     return fila => sets.every(([p, s]) => s.has(ctx.valorDe(fila, p)));
@@ -170,31 +180,98 @@ export function columnaDeDiametro(filas, ctx) {
 
 // ── Filtrar y agrupar ─────────────────────────────────────────────────────────────────────────────────────────────
 const propDeFiltro = (f, ctx) => (f.tipo === 'categoria' ? ctx.claveCategoria : f.tipo === 'nivel' ? '@nivel' : '@modelo');
+const SIMPLES = ['categoria', 'nivel', 'modelo'];
+/**
+ * Una sección «65x65» se escribe en centímetros o en metros según el modelador: «C-65x65» o «COL_0.65X0.65». Se busca
+ * de las dos formas (y «0.80x0.80» también como «80x80»). Cualquier otro texto, tal cual.
+ */
+export function variantesDeTexto(texto) {
+    const t = plano(texto);
+    const m = /^(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)$/.exec(t.replace(/,/g, '.'));
+    if (!m) return [t];
+    const [a, b] = [Number(m[1]), Number(m[2])];
+    const fmt = n => String(Math.round(n * 1000) / 1000);
+    const dos = n => (Number.isInteger(n * 100) ? (n * 100 % 10 === 0 && n < 10 ? n.toFixed(2) : String(n)) : String(n));
+    const vs = new Set([t]);
+    if (a >= 10 && b >= 10 && Number.isInteger(a) && Number.isInteger(b)) vs.add(`${dos(a / 100)}x${dos(b / 100)}`).add(`${fmt(a / 100)}x${fmt(b / 100)}`);
+    if (a < 10 && b < 10) vs.add(`${fmt(a * 100)}x${fmt(b * 100)}`);
+    return [...vs];
+}
+const DE_VALOR = ['valor', 'medida', 'comparar', 'contiene', 'conDato', 'texto', 'claves'];
+// Factor de cada unidad de las filas a la base (m, m², m³, kg). Una unidad que no está aquí no se compara.
+const A_BASE = { 'm³': 1, m3: 1, 'cm³': 1e-6, 'mm³': 1e-9, 'ft³': 0.0283168, 'm²': 1, m2: 1, 'cm²': 1e-4, 'mm²': 1e-6, 'ft²': 0.092903,
+    m: 1, cm: 0.01, mm: 0.001, ft: 0.3048, in: 0.0254, '"': 0.0254, kg: 1, t: 1000, ton: 1000 };
+const plano = s => normalizar(s).replace(/×/g, 'x').replace(/\s+/g, '');
+/** El número de una celda en la unidad base, o null. `crudo`: tal cual, en la unidad de la columna. */
+function numeroDeCelda(raw, crudo = false) {
+    const v = leerValor(raw);
+    if (v.tipo !== 'numero') return null;
+    if (crudo) return v.num;
+    const fac = A_BASE[v.unidad] ?? (v.unidad === '' ? 1 : null);
+    return fac === null ? null : v.num * fac;
+}
+function cumpleComparar(fila, f) {
+    let x;
+    if (['diametro', 'lineal'].includes(f.alias)) { const v = longitudDe(fila[f.clave]); x = v?.mm != null ? v.mm / 1000 : null; }
+    else x = numeroDeCelda(fila[f.clave], f.factor == null);
+    if (x === null) return false;
+    const q = f.num * (f.factor ?? 1), q2 = f.num2 == null ? null : f.num2 * (f.factor ?? 1);
+    const eps = Math.abs(q) * 1e-9 + 1e-12;
+    if (f.op === '>') return x > q + eps;
+    if (f.op === '<') return x < q - eps;
+    if (f.op === '>=') return x >= q - eps;
+    if (f.op === '<=') return x <= q + eps;
+    return x >= q - eps && x <= q2 + eps;
+}
+function cumpleUno(fila, f, ctx) {
+    if (f.tipo === 'comparar') return cumpleComparar(fila, f);
+    if (f.tipo === 'conDato') return ctx.valorDe(fila, f.clave) !== null;
+    if (f.tipo === 'contiene') { const x = ctx.valorDe(fila, f.clave); return x !== null && plano(x).includes(plano(f.texto)); }
+    if (f.tipo === 'texto') { const vs = variantesDeTexto(f.texto); return f.claves.some(k => { const x = ctx.valorDe(fila, k); if (x === null) return false; const p = plano(x); return vs.some(t => p.includes(t)); }); }
+    if (f.tipo === 'claves') return f.set.has(inventoryRowKey(fila));
+    return cumpleValor(fila, f, f.clave) === true;
+}
 function filtrar(filas, filtros, ctx) {
-    const simples = filtros.filter(f => ['categoria', 'nivel', 'modelo'].includes(f.tipo)).map(f => [propDeFiltro(f, ctx), new Set(f.valores)]);
-    const deValor = filtros.filter(f => f.tipo === 'valor' || f.tipo === 'medida');
-    return filas.filter(fila => simples.every(([p, s]) => s.has(ctx.valorDe(fila, p))) && deValor.every(f => cumpleValor(fila, f, f.clave) === true));
+    const simples = filtros.filter(f => SIMPLES.includes(f.tipo)).map(f => [propDeFiltro(f, ctx), new Set(f.valores), !!f.negado]);
+    const deValor = filtros.filter(f => DE_VALOR.includes(f.tipo));
+    for (const f of deValor) if (f.tipo === 'claves' && !f.set) Object.defineProperty(f, 'set', { value: new Set(f.claves), enumerable: false });
+    return filas.filter(fila => simples.every(([p, s, no]) => s.has(ctx.valorDe(fila, p)) !== no)
+        && deValor.every(f => cumpleUno(fila, f, ctx) !== !!f.negado));
 }
 
 const NOMBRE_GRUPO = { nivel: 'Nivel', categoria: 'Categoría', modelo: 'Modelo', disciplina: 'Disciplina' };
 const PROP_DE_GRUPO = { nivel: '@nivel', modelo: '@archivo', disciplina: '@modelo' };
 const propDeGrupo = (g, ctx) => PROP_DE_GRUPO[g.tipo] || (g.tipo === 'categoria' ? ctx.claveCategoria : g.clave);
-const nombreDeGrupo = g => NOMBRE_GRUPO[g.tipo] || nombreCorto(g.clave);
+const mayuscula = s => s.charAt(0).toUpperCase() + s.slice(1);
+const nombreDeGrupo = g => NOMBRE_GRUPO[g.tipo] || (g.nombre ? mayuscula(g.nombre) : nombreCorto(g.clave));
+const pluralDeGrupo = g => ({ nivel: 'niveles', categoria: 'categorías', modelo: 'modelos', disciplina: 'disciplinas' }[g.tipo] || g.plural || `${nombreDeGrupo(g).toLowerCase()}s`);
+/** La suma de una columna en la unidad base (para ordenar). */
+const sumaBase = (filas, campo) => filas.reduce((s, f) => s + (numeroDeCelda(f[campo]) ?? 0), 0);
 
 /** Tabla de recuento (y suma) por una o varias agrupaciones. Cada fila lleva sus elementos, para aislarlos. */
-function tablaPor(filas, grupos, ctx, campo = null) {
+function tablaPor(filas, grupos, ctx, campo = null, orden = null) {
     const props = grupos.map(g => propDeGrupo(g, ctx)).filter(Boolean);
+    // Al ordenar, un mismo nivel escrito de varias formas («NIVEL 02», «Nivel 2») cuenta junto: si no, gana el que
+    // está escrito de una sola forma. La etiqueta lleva todas las escrituras.
+    let unir = null;
+    if (orden && props.includes('@nivel')) {
+        unir = new Map();
+        const nombres = [...new Set(filas.map(ctx.nivelDe).filter(Boolean))];
+        for (const g of gruposDeNiveles(nombres)) { const etiqueta = g.sort((a, b) => a.localeCompare(b, 'es', { numeric: true })).join(' / '); for (const n of g) unir.set(n, etiqueta); }
+    }
     const mapa = new Map();
     for (const f of filas) {
-        const k = props.map(p => ctx.valorDe(f, p) ?? SIN);
+        const k = props.map(p => { const x = ctx.valorDe(f, p) ?? SIN; return unir && p === '@nivel' ? (unir.get(x) ?? x) : x; });
         const clave = JSON.stringify(k);
         if (!mapa.has(clave)) mapa.set(clave, { valores: k, filas: [] });
         mapa.get(clave).filas.push(f);
     }
     const columnas = [...grupos.map(nombreDeGrupo), 'Elementos', ...(campo ? [nombreCorto(campo)] : [])];
-    const filasTabla = [...mapa.values()].sort((a, b) => b.filas.length - a.filas.length).map(g => ({
+    const valorOrden = g => (campo && orden ? sumaBase(g.filas, campo) : g.filas.length);
+    const signo = orden?.dir === 'asc' ? -1 : 1;
+    const filasTabla = [...mapa.values()].map(g => ({ ...g, v: valorOrden(g) })).sort((a, b) => signo * (b.v - a.v)).map(g => ({
         celdas: [...g.valores, g.filas.length.toLocaleString('es-PE'), ...(campo ? [textoDeResultado(calcular(g.filas, campo, 'suma')).replace(/^Σ /, '') || '—'] : [])],
-        claves: g.filas.map(inventoryRowKey),
+        claves: g.filas.map(inventoryRowKey), v: g.v,
     }));
     const total = mapa.size > 1 ? [...grupos.map((g, i) => (i === 0 ? 'Total' : '')), filas.length.toLocaleString('es-PE'),
         ...(campo ? [textoDeResultado(calcular(filas, campo, 'suma')).replace(/^Σ /, '') || '—'] : [])] : null;
@@ -209,22 +286,34 @@ function conCabeza(r, cabeza, ...notas) {
 }
 
 // ── Lo que se entendió, en palabras ───────────────────────────────────────────────────────────────────────────────
-const VERBO = { contar: 'Contar', sumar: 'Sumar', aislar: 'Aislar', ocultar: 'Ocultar', revisar: 'Revisar', colorear: 'Colorear' };
+const VERBO = { contar: 'Contar', sumar: 'Sumar', aislar: 'Aislar', ocultar: 'Ocultar', revisar: 'Revisar', colorear: 'Pintar', catalogo: 'Parámetros de' };
 const REVISION = { vacio: p => `${p ? nombreCorto(p) : 'parámetro'} vacío`, sinNivel: () => 'sin nivel', sinPartida: () => 'sin código de partida',
     duplicados: () => 'duplicados', nivelesMal: () => 'niveles mal escritos' };
 function entendido(intento, { campo = null, diametro = null } = {}) {
-    const partes = [VERBO[intento.accion] || intento.accion];
-    if (intento.accion === 'sumar' && campo) partes[0] += ` ${nombreCorto(campo)}`;
+    const partes = [intento.orden?.objetivo === 'elementos' ? 'Ordenar' : (VERBO[intento.accion] || intento.accion)];
+    if (intento.accion === 'sumar' && campo && !intento.orden) partes[0] += ` ${nombreCorto(campo)}`;
     if (intento.revision) partes.push(REVISION[intento.revision.tipo](intento.revision.parametro));
     for (const f of intento.filtros) {
-        if (f.tipo === 'categoria') partes.push(`${lista(f.valores, 'o')}${f.delFrente ? ` («${f.escrito.join('», «')}», sinónimo del frente)` : ''}`);
-        if (f.tipo === 'modelo') partes.push(`modelos ${lista(f.valores, 'o')}`);
-        if (f.tipo === 'nivel') partes.push(f.valores.length > 1 ? `nivel ${lista(comillas(f.valores), 'o')}` : `nivel «${f.valores[0]}»`);
+        const no = f.negado ? 'no ' : '';
+        if (f.tipo === 'categoria') partes.push(`${no}${lista(f.valores, 'o')}${f.delFrente ? ` («${f.escrito.join('», «')}», sinónimo del frente)` : ''}`);
+        if (f.tipo === 'modelo') partes.push(`${no}modelos ${lista(f.valores, 'o')}`);
+        if (f.tipo === 'nivel') partes.push(no + (f.valores.length > 1 ? `nivel ${lista(comillas(f.valores), 'o')}` : `nivel «${f.valores[0]}»`));
         if (f.tipo === 'valor') partes.push(`${nombreCorto(f.clave)} = ${f.texto ?? (f.unidad ? textoDeMedida(f.num, f.unidad) : f.num)}`
             + (f.unidad ? ` (${formatearNumero(enMm(f.num, f.unidad))} mm ± 5 %)` : ''));
         if (f.tipo === 'medida') partes.push(`${diametro} = ${textoDeMedida(f.num, f.unidad)} (${formatearNumero(enMm(f.num, f.unidad))} mm ± 5 %)`);
     }
+    for (const f of intento.filtros) {
+        const no = f.negado ? 'no ' : '';
+        if (f.tipo === 'comparar') partes.push(`${no}${f.clave ? nombreCorto(f.clave) : f.alias} ${f.op === 'entre' ? `entre ${formatearNumero(f.num)} y ${formatearNumero(f.num2)}` : `${f.op} ${formatearNumero(f.num)}`}${f.unidad ? ` ${f.unidad}` : ' (en la unidad de la columna)'}`);
+        if (f.tipo === 'contiene') partes.push(`${f.negado ? 'sin' : 'con'} «${f.texto}» en ${nombreCorto(f.clave)}`);
+        if (f.tipo === 'conDato') partes.push(`${f.negado ? 'sin' : 'con'} dato en ${nombreCorto(f.clave)}`);
+        if (f.tipo === 'texto') partes.push(`${no}con «${f.texto}» en el nombre o el tipo`);
+        if (f.tipo === 'claves') partes.push(`${no}entre los ${f.claves.length.toLocaleString('es-PE')} elementos ${f.origen ? `de «${f.origen}»` : 'dados'}`);
+    }
     if (intento.grupos.length) partes.push(`por ${lista(intento.grupos.map(g => nombreDeGrupo(g).toLowerCase()))}`);
+    if (intento.orden) partes.push(`ordenado de ${intento.orden.dir === 'desc' ? 'más a menos' : 'menos a más'}${intento.orden.limite === 1 ? ', el primero' : intento.orden.limite ? `, los ${intento.orden.limite} primeros` : ''}`);
+    if (intento.color) partes.push(`pintar de ${intento.color.nombre}`);
+    if (intento.sigue) partes.push(`sobre la pregunta anterior («${intento.sigue}»)`);
     if (intento.ignoradas?.length) partes.push(`sin tener en cuenta ${lista(comillas(intento.ignoradas))}`);
     return partes.join(' · ');
 }
@@ -237,7 +326,17 @@ const TEMA = { interferencias: 'interferencias entre elementos', 'geometría': '
  * @returns {{tipo:'cifra'|'duda'|'noPuedo'|'aviso'|'pide', texto:string, entendi?:string, claves?:string[],
  *   tabla?:{columnas:string[], filas:{celdas:string[], claves:string[]}[]}, aislar?:boolean, dudas?:object[], pide?:object}}
  */
-export function responder(intento, filas, ctx, { cajaDe = null } = {}) {
+export function responder(intento, filas, ctx, op = {}) {
+    if (intento.porcentaje && !['noPuedo', 'nada'].includes(intento.accion) && !intento.dudas?.length) return porcentaje(intento, filas, ctx, op);
+    const r = responderBase(intento, filas, ctx, op);
+    if (r.tipo !== 'cifra') return r;
+    if (intento.orden?.objetivo === 'grupos' && r.tabla?.filas?.length) ordenarGrupos(intento, r);
+    if (intento.accion === 'colorear' || intento.tambien?.includes('colorear')) return pintar(intento, r);
+    return r;
+}
+
+function responderBase(intento, filas, ctx, { cajaDe = null, catalogoDe = null } = {}) {
+    if (intento.accion === 'quitarColores' && !intento.dudas?.length) return { tipo: 'aviso', texto: 'Colores quitados.', quitarColores: true };
     if (intento.accion === 'noPuedo') {
         const temas = [...new Set(intento.noPuedo.map(x => TEMA[x.tema] || x.tema))];
         return { tipo: 'noPuedo', texto: `Eso no lo calculo: ${lista(temas)} (${lista(comillas(intento.noPuedo.map(x => x.escrito)))}). `
@@ -259,10 +358,20 @@ export function responder(intento, filas, ctx, { cajaDe = null } = {}) {
     // Filtros de valor: el diámetro de «4 pulgadas» se busca en su columna; un número sin unidad en una columna con unidad, se pregunta.
     const base = filtrar(filas, intento.filtros.filter(f => ['categoria', 'nivel', 'modelo'].includes(f.tipo)), ctx);
     // Una columna escrita por su nombre puede estar en dos grupos: se usa la que tiene datos en estos elementos.
-    if (intento.revision?.parametro && !intento.revision.elegida) intento.revision.parametro = laQueTieneDatos(intento.revision.parametro, base, ctx);
+    if (intento.revision?.parametro && !intento.revision.elegida) intento.revision.parametro = laQueTieneDatos(intento.revision.parametro, base, ctx, intento.revision.candidatas);
     if (intento.medida?.clave && !intento.medida.elegida) intento.medida.clave = laQueTieneDatos(intento.medida.clave, base, ctx);
-    for (const f of intento.filtros) if (f.tipo === 'valor') f.clave = laQueTieneDatos(f.clave, base, ctx);
-    for (const g of intento.grupos) if (g.tipo === 'campo') g.clave = laQueTieneDatos(g.clave, base, ctx);
+    for (const f of intento.filtros) if (['valor', 'comparar', 'contiene', 'conDato'].includes(f.tipo) && f.clave && !f.elegida) f.clave = laQueTieneDatos(f.clave, base, ctx, f.candidatas);
+    for (const g of intento.grupos) if (g.tipo === 'campo') g.clave = laQueTieneDatos(g.clave, base, ctx, g.candidatas);
+    for (const f of intento.filtros) {
+        if (f.tipo !== 'comparar' || f.clave) continue;
+        if (['diametro', 'lineal'].includes(f.alias)) f.clave = columnaDeDiametro(base, ctx);
+        if (!f.clave) return { tipo: 'pide', texto: `¿En qué columna comparo «${f.escrito}»?`, pide: { tipo: 'columnaDeComparar', escrito: f.escrito } };
+    }
+    for (const f of intento.filtros) {   // sin unidad escrita: la de la columna, si es una sola
+        if (f.tipo !== 'comparar' || f.factor != null || ['diametro', 'lineal'].includes(f.alias)) continue;
+        const unidades = new Set(base.map(x => leerValor(x[f.clave])).filter(x => x.tipo === 'numero').map(x => x.unidad));
+        if (unidades.size > 1) return { tipo: 'pide', texto: `«${nombreCorto(f.clave)}» tiene valores en ${lista([...unidades].map(u => u || 'sin unidad'))}. ¿${formatearNumero(f.num)} en qué unidad?`, pide: { tipo: 'unidad', num: f.num, escrito: `${formatearNumero(f.num)}` } };
+    }
     let diametro = null;
     for (const f of intento.filtros) {
         if (f.tipo === 'medida') {
@@ -275,8 +384,10 @@ export function responder(intento, filas, ctx, { cajaDe = null } = {}) {
             if (conUnidad) return { tipo: 'pide', texto: `«${nombreCorto(f.clave)}» lleva unidades. ¿${f.num} en qué unidad?`, pide: { tipo: 'unidad', num: f.num, escrito: f.escrito } };
         }
     }
-    const de = filtrar(base, intento.filtros.filter(f => f.tipo === 'valor' || f.tipo === 'medida'), ctx);
+    const de = filtrar(base, intento.filtros.filter(f => DE_VALOR.includes(f.tipo)), ctx);
 
+    if (intento.accion === 'catalogo') return catalogo(intento, de, ctx, catalogoDe);
+    if (intento.orden?.objetivo === 'elementos') return ordenarElementos(intento, de, ctx);
     if (intento.accion === 'revisar') return revisar(intento, de, ctx, cajaDe);
 
     if (intento.accion === 'sumar') {
@@ -286,20 +397,20 @@ export function responder(intento, filas, ctx, { cajaDe = null } = {}) {
         const total = textoDeResultado(r).replace(/^Σ /, '') || 'sin dato numérico';
         const nota = r.sinDato ? ` ${plural(r.sinDato, 'elemento no tiene', 'elementos no tienen')} dato.` : '';
         return conCabeza({ tipo: 'cifra', entendi: entendido(intento, { campo, diametro }),
-            claves: de.map(inventoryRowKey), tabla: intento.grupos.length ? tablaPor(de, intento.grupos, ctx, campo) : null,
+            claves: de.map(inventoryRowKey), tabla: intento.grupos.length ? tablaPor(de, intento.grupos, ctx, campo, intento.orden) : null,
             aislar: intento.tambien.includes('aislar') }, `${total} en ${plural(r.conDato, 'elemento', 'elementos')}.`, nota, notaDeMedida(intento, de, base));
     }
 
     // contar / aislar / ocultar / colorear: el recuento siempre, y la tabla si se agrupa.
     if (intento.contarGrupos && intento.grupos.length) {
-        const t = tablaPor(de, intento.grupos, ctx);
-        const nombre = nombreDeGrupo(intento.grupos[0]).toLowerCase();
+        const t = tablaPor(de, intento.grupos, ctx, null, intento.orden);
+        const g = intento.grupos[0];
         return conCabeza({ tipo: 'cifra', entendi: entendido(intento), claves: de.map(inventoryRowKey), tabla: t, aislar: false },
-            `${plural(t.filas.length, nombre, nombre === 'nivel' ? 'niveles' : `${nombre}s`)}, con ${plural(de.length, 'elemento', 'elementos')} en total.`);
+            `${plural(t.filas.length, nombreDeGrupo(g).toLowerCase(), pluralDeGrupo(g))}, con ${plural(de.length, 'elemento', 'elementos')} en total.`);
     }
     // 0 con un filtro de medida: se dice qué medidas hay, para que el cero se pueda comprobar.
     return conCabeza({ tipo: 'cifra', entendi: entendido(intento, { diametro }),
-        claves: de.map(inventoryRowKey), tabla: intento.grupos.length ? tablaPor(de, intento.grupos, ctx) : null,
+        claves: de.map(inventoryRowKey), tabla: intento.grupos.length ? tablaPor(de, intento.grupos, ctx, null, intento.orden) : null,
         aislar: ['aislar', 'ocultar'].includes(intento.accion) || intento.tambien.includes('aislar') },
         `${plural(de.length, 'elemento', 'elementos')}.`, notaDeMedida(intento, de, base));
 }
@@ -327,7 +438,7 @@ function revisar(intento, de, ctx, cajaDe) {
     const tipo = intento.revision.tipo;
     const resultado = (malas, criterio) => conCabeza({
         tipo: 'cifra', entendi: entendido(intento),
-        claves: malas.map(inventoryRowKey), tabla: malas.length ? tablaPor(malas, grupos, ctx) : null, aislar: intento.tambien.includes('aislar'),
+        claves: malas.map(inventoryRowKey), tabla: malas.length ? tablaPor(malas, grupos, ctx, null, intento.orden) : null, aislar: intento.tambien.includes('aislar'),
     }, `${plural(malas.length, 'elemento', 'elementos')} de ${de.length.toLocaleString('es-PE')}.`, criterio);
     if (tipo === 'vacio') {
         const p = intento.revision.parametro;
@@ -413,4 +524,111 @@ export function responderSeleccion(sel, ctx) {
         claves, aislar: false,
         tabla: { columnas: ['Nombre', 'Categoría', 'Nivel', ...(marca ? ['Marca'] : [])],
             filas: sel.map(f => ({ celdas: [f.Name ?? '—', cat(f), ctx.nivelDe(f) ?? '—', ...(marca ? [ctx.valorDe(f, marca) ?? '—'] : [])], claves: [inventoryRowKey(f)] })) } };
+}
+
+// ── Ordenar, porcentaje, pintar, catálogo (10-dic-2026) ─────────────────────────────────────────────────────────────
+
+/** «qué nivel tiene más tuberías»: la tabla ya viene ordenada; se dice cuál gana y se aíslan solo esos. */
+function ordenarGrupos(intento, r) {
+    const { dir, limite } = intento.orden;
+    const g = intento.grupos[0];
+    const filas = r.tabla.filas;
+    const top = limite ? filas.slice(0, limite) : filas;
+    const campo = intento.accion === 'sumar' ? intento.medida?.clave : null;
+    const cifra = f => (campo ? f.celdas[f.celdas.length - 1] : plural(f.v, 'elemento', 'elementos'));
+    const que = campo ? `${dir === 'desc' ? 'mayor' : 'menor'} ${nombreCorto(campo)}` : `${dir === 'desc' ? 'más' : 'menos'} elementos`;
+    const etiqueta = f => f.celdas.slice(0, intento.grupos.length).filter(Boolean).join(' · ');
+    let cabeza;
+    if (limite === 1) cabeza = `«${etiqueta(top[0])}»: ${cifra(top[0])}.`;
+    else if (limite) cabeza = `${mayuscula(lista(top.map(f => `«${etiqueta(f)}» ${cifra(f)}`)))}.`;
+    else cabeza = `${plural(filas.length, nombreDeGrupo(g).toLowerCase(), pluralDeGrupo(g))}, de ${dir === 'desc' ? 'más a menos' : 'menos a más'}.`;
+    const empates = limite && filas.length > limite && filas[limite].v === filas[limite - 1].v;
+    Object.assign(r, conCabeza(r, cabeza, `${limite === 1 ? `${nombreDeGrupo(g)} con` : `${mayuscula(pluralDeGrupo(g))} con`} ${que}${limite ? '' : ''}.`,
+        empates ? 'Hay empate con el siguiente de la tabla.' : ''));
+    r.claves = top.flatMap(f => f.claves);
+    r.tabla.resaltadas = top.length;
+}
+
+/** «las 10 columnas de mayor volumen»: los elementos ordenados por una medida. */
+function ordenarElementos(intento, de, ctx) {
+    const campo = intento.medida?.clave;
+    if (!campo) return { tipo: 'pide', texto: `¿Ordenar por qué? Escribe la medida («de mayor volumen», «más largas»).`, pide: { tipo: 'campo' } };
+    const { dir, limite } = intento.orden;
+    const con = de.map(f => [f, numeroDeCelda(f[campo])]).filter(([, x]) => x !== null).sort((a, b) => (dir === 'asc' ? a[1] - b[1] : b[1] - a[1]));
+    if (!con.length) return { tipo: 'aviso', texto: `Ninguno de estos ${plural(de.length, 'elemento', 'elementos')} tiene dato en «${campo}».` };
+    const top = limite ? con.slice(0, limite) : con;
+    const cat = f => (ctx.claveCategoria ? ctx.valorDe(f, ctx.claveCategoria) : null) ?? '—';
+    const nombre = nombreCorto(campo);
+    const valorTexto = f => String(f[campo]).trim();
+    const cabeza = top.length === 1
+        ? `${valorTexto(top[0][0])}: ${top[0][0].Name ?? cat(top[0][0])}.`
+        : `${plural(top.length, 'elemento', 'elementos')}, de ${valorTexto(top[0][0])} a ${valorTexto(top[top.length - 1][0])}.`;
+    const sinDato = de.length - con.length;
+    return conCabeza({ tipo: 'cifra', entendi: entendido(intento, { campo }), claves: top.map(([f]) => inventoryRowKey(f)),
+        aislar: ['aislar', 'ocultar'].includes(intento.accion) || intento.tambien.includes('aislar'),
+        tabla: { columnas: ['Nombre', 'Categoría', 'Nivel', nombre], filas: top.map(([f]) => ({ celdas: [f.Name ?? '—', cat(f), ctx.nivelDe(f) ?? '—', valorTexto(f)], claves: [inventoryRowKey(f)] })) } },
+    cabeza, `Ordenados por ${nombre}, de ${dir === 'desc' ? 'mayor a menor' : 'menor a mayor'}.`, sinDato ? `${plural(sinDato, 'elemento no tiene', 'elementos no tienen')} dato y no entran.` : '');
+}
+
+/** «qué porcentaje de los elementos no tiene nivel»: la parte es la pregunta entera; el total, lo escrito antes de la frontera. */
+function porcentaje(intento, filas, ctx, op) {
+    const parte = responderBase({ ...intento, porcentaje: null, orden: null }, filas, ctx, op);
+    if (parte.tipo !== 'cifra') return parte;
+    const delTotal = f => !!f.enTotal;
+    const intentoTotal = { ...intento, porcentaje: null, orden: null, revision: null, medida: null, accion: 'contar', tambien: [], grupos: [], contarGrupos: false,
+        sigue: null, ignoradas: [], color: null,
+        filtros: intento.filtros.filter(delTotal) };
+    const total = filtrar(filtrar(filas, intentoTotal.filtros.filter(f => SIMPLES.includes(f.tipo)), ctx), intentoTotal.filtros.filter(f => DE_VALOR.includes(f.tipo)), ctx);
+    const enParte = new Set(parte.claves || []);
+    const pct = (a, b) => (b ? `${(100 * a / b).toLocaleString('es-PE', { maximumFractionDigits: 1 })} %` : '—');
+    const descTotal = intentoTotal.filtros.length ? entendido({ ...intentoTotal, accion: 'contar' }).replace(/^Contar · /, '') : 'todos los elementos del frente';
+    let tabla = null;
+    if (intento.grupos.length) {
+        const t = tablaPor(total, intento.grupos, ctx);
+        tabla = { columnas: [...t.columnas.slice(0, intento.grupos.length), 'Cumplen', 'Total', '%'],
+            filas: t.filas.map(f => { const n = f.claves.filter(k => enParte.has(k)).length; const m = f.claves.length;
+                return { celdas: [...f.celdas.slice(0, intento.grupos.length), n.toLocaleString('es-PE'), m.toLocaleString('es-PE'), pct(n, m)], claves: f.claves.filter(k => enParte.has(k)) }; }),
+            total: null };
+    }
+    return conCabeza({ tipo: 'cifra', entendi: `${entendido({ ...intento, porcentaje: null })} · porcentaje sobre: ${descTotal}`, claves: [...enParte], tabla,
+        aislar: intento.tambien?.includes('aislar') || ['aislar', 'ocultar'].includes(intento.accion) },
+    `${pct(enParte.size, total.length)}: ${enParte.size.toLocaleString('es-PE')} de ${plural(total.length, 'elemento', 'elementos')}.`, `El total es: ${descTotal}.`);
+}
+
+/** Pintar: un color fijo para el resultado, o uno por grupo con la paleta de Filtros (la leyenda es la tabla). */
+function pintar(intento, r) {
+    if (intento.color) {
+        return { ...conCabeza(r, `${plural(r.claves?.length || 0, 'elemento pintado', 'elementos pintados')} de ${intento.color.nombre}.`, ...(r.notas || [])),
+            pintar: [{ hex: intento.color.hex, claves: r.claves || [] }] };
+    }
+    if (!r.tabla?.filas?.length || !intento.grupos.length) {
+        return { tipo: 'pide', texto: '¿De qué color, o por qué? Por ejemplo: «de rojo», «por nivel», «por disciplina», «por tipo».', pide: { tipo: 'color' } };
+    }
+    const colores = r.tabla.filas.map((_, i) => PALETA_DE_FILTROS[i % PALETA_DE_FILTROS.length]);
+    const g = intento.grupos[0];
+    const repetidos = r.tabla.filas.length > PALETA_DE_FILTROS.length ? ` Hay más ${pluralDeGrupo(g)} que colores (${PALETA_DE_FILTROS.length}): algunos se repiten.` : '';
+    return { ...conCabeza(r, `Pintado por ${nombreDeGrupo(g).toLowerCase()}: ${plural(r.tabla.filas.length, 'color', 'colores')}, ${plural(r.tabla.filas.reduce((s, f) => s + f.claves.length, 0), 'elemento', 'elementos')}.`,
+        `La tabla es la leyenda; los colores son los de Filtros.${repetidos}`),
+    tabla: { ...r.tabla, colores }, pintar: r.tabla.filas.map((f, i) => ({ hex: colores[i], claves: f.claves })) };
+}
+
+/**
+ * «qué parámetros tienen las columnas»: las columnas con dato en estos elementos. `catalogoDe(filas)` (del panel) da
+ * [{clave, n, exacto}] cuando el inventario es estrecho (columnas sin bajar); sin él, se cuenta en las filas.
+ */
+function catalogo(intento, de, ctx, catalogoDe) {
+    if (!de.length) return { tipo: 'aviso', texto: 'No hay elementos con esos filtros.' };
+    let cols = catalogoDe ? catalogoDe(de) : null;
+    if (!cols) {
+        const n = new Map();
+        for (const f of de) for (const k of Object.keys(f)) if (k.includes('::') && !k.startsWith('__') && !vacio(f[k])) n.set(k, (n.get(k) || 0) + 1);
+        cols = [...n].map(([clave, m]) => ({ clave, n: m, exacto: true }));
+    }
+    cols = cols.filter(c => c.n > 0).sort((a, b) => b.n - a.n || a.clave.localeCompare(b.clave, 'es'));
+    const inexactos = cols.filter(c => !c.exacto).length;
+    return conCabeza({ tipo: 'cifra', entendi: entendido(intento), claves: de.map(inventoryRowKey), aislar: false,
+        tabla: { columnas: ['Parámetro', 'Grupo', 'Elementos con dato'], filas: cols.map(c => ({ celdas: [nombreCorto(c.clave), c.clave.split('::')[0],
+            c.exacto ? `${c.n.toLocaleString('es-PE')} de ${de.length.toLocaleString('es-PE')}` : `en el modelo: ${c.n.toLocaleString('es-PE')}`], claves: [] })) } },
+    `${plural(cols.length, 'parámetro', 'parámetros')} con dato en ${plural(de.length, 'elemento', 'elementos')}.`,
+    inexactos ? `${plural(inexactos, 'parámetro aún no está bajado', 'parámetros aún no están bajados')}: su cifra es la del modelo entero; pregunta por uno para contarlo en estos elementos.` : '');
 }

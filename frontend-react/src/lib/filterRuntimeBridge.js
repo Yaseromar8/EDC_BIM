@@ -121,11 +121,24 @@ export function mountFiltersRuntime({ host, viewer, getIntent, models, ready }) 
     const theme=e=>{
         const {propId,active,customColors}=e.detail || {};
         if(!propId) return;
+        // Quien pintó por su cuenta (Preguntar) quita sus colores ANTES de que Filtros reclame el color: si no, sus
+        // tonos quedaban en las piezas que el tema no pinta (10-dic-2026, docs/visor/89 §5).
+        if(active) emit('filtros-toman-colores',{propId});
         driver.cancelColors(!active);
         if(active) driver.claimColors();
         const intent=controller.getState();
         request({filterColors:{...intent.filterColors,[propId]:!!active},
             customColors:customColors || host._customValueColors || {}});
+    };
+    // OTRA HERRAMIENTA VA A PINTAR (10-dic-2026, docs/visor/89 §5, pedido del dueño: «Filtros no debe quedar marcando un
+    // tema que ya no se ve»). Hasta ahora el tema se pausaba con su marca puesta y sin verse. Ahora se apaga como si se
+    // desmarcara (intención sin colores; App quita la marca con `filter-intent-colors`). Sin tema activo no hace nada.
+    const soltarColores=()=>{
+        const colores=controller.getState().filterColors || {};
+        if(!Object.keys(colores).some(p=>colores[p])) return;
+        driver.cancelColors(true);
+        request({filterColors:{}});
+        emit('filter-intent-colors',{});
     };
     const reset=()=>{
         driver.cancelColors(true);
@@ -194,7 +207,7 @@ export function mountFiltersRuntime({ host, viewer, getIntent, models, ready }) 
         ['filtros-resaltar-valor',alPasarPorValor],
         ['recalculate-filters',recalculate],['inventory-ready',refresh],
         ['rosetta-ready',refresh],['viewer-geometry-loaded',refresh],['viewer-model-loaded',refresh],
-        ['theme-property-bucket',theme],['filters-reset-all',reset],
+        ['theme-property-bucket',theme],['filters-reset-all',reset],['filtros-soltar-colores',soltarColores],
         ['isolate-property-bucket',isolate],['viewer-restore-state',beforeRestore],
         ['ecd-frente-reset',scopeReset]
     ];

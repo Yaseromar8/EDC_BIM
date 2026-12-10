@@ -9,6 +9,7 @@ import { entender } from '../src/lib/preguntar/entender.js';
 import { responder } from '../src/lib/preguntar/responder.js';
 import { agruparModelos } from '../src/lib/gruposDeModelos.js';
 import { inventoryRowKey } from '../src/lib/inventoryIdentity.js';
+import { fichaDeIntento, validarFicha } from '../src/lib/preguntar/ficha.js';
 
 const { filas, ctx, vocab } = prepararFrente();
 
@@ -73,6 +74,7 @@ const muestra = casos.filter((_, i) => i % PASO === 0);
 
 // ── Comprobar ─────────────────────────────────────────────────────────────────────────────────────────────────────
 let bien = 0, noEntiende = 0;
+const fichaMal = [];
 const fallos = [];
 const caja = f => `c${f.dbId}`;
 for (const c of muestra) {
@@ -101,6 +103,10 @@ for (const c of muestra) {
         const igual = real.size === esperadoTabla.size && [...esperadoTabla].every(([k, n]) => real.get(k) === n);
         if (!igual) { error('tabla agrupada distinta'); continue; }
     }
+    // La ficha (docs/visor/89): la frase traducida a ficha, validada, da los mismos elementos.
+    const v = validarFicha(JSON.parse(JSON.stringify(fichaDeIntento(i))), { ctx, vocab });
+    const r2 = v.ok ? responder(v.intento, filas, ctx, { cajaDe: caja }) : null;
+    if (!v.ok || r2.tipo !== 'cifra' || !mismas(new Set(r2.claves), new Set(r.claves)) || r2.texto.split(' ')[0] !== r.texto.split(' ')[0]) { fichaMal.push({ frase: c.frase, motivos: v.motivos, r2: r2?.texto }); continue; }
     bien++;
 }
 
@@ -120,6 +126,7 @@ for (const frase of inyectadas) {
 
 for (const f of fallos.slice(0, 15)) console.log('✗', JSON.stringify(f));
 for (const f of sobraFallos.slice(0, 10)) console.log('✗ SOBRA', JSON.stringify(f));
+for (const f of fichaMal.slice(0, 10)) console.log('✗ FICHA', JSON.stringify(f));
 console.log(JSON.stringify({ suite: 'preguntar.combinaciones', generadas: casos.length, probadas: muestra.length, correctas: bien,
-    noEntendidas: noEntiende, equivocadas: fallos.length, conPalabraQueSobra: `${sobraBien}/${inyectadas.length} sin cifra` }));
-process.exitCode = fallos.length || sobraFallos.length ? 1 : 0;
+    noEntendidas: noEntiende, equivocadas: fallos.length, fichaDistinta: fichaMal.length, conPalabraQueSobra: `${sobraBien}/${inyectadas.length} sin cifra` }));
+process.exitCode = fallos.length || sobraFallos.length || fichaMal.length ? 1 : 0;

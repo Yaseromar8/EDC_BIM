@@ -13,8 +13,15 @@ export const C = {
     cat: 'Standard::Revit Category', marca: 'Datos de identidad::Marca', vol: 'Cotas::Volumen', lon: 'Cotas::Longitud',
     area: 'Cotas::Área', diam: 'Mecánica::Diámetro', tam: 'Cotas::Tamaño', partida: 'Datos::03_05_DSI_CodigoDePartida',
     nivel: 'Restricciones::Nivel', nivelBase: 'Restricciones::Nivel base', base: 'Restricciones::Restricción de base',
-    ref: 'Restricciones::Nivel de referencia',
+    ref: 'Restricciones::Nivel de referencia', tipo: 'Datos de identidad::Nombre de tipo', coment: 'Datos de identidad::Comentarios',
 };
+// Tipos por categoría (el nombre de tipo de Revit); la verdad va en `_v.tipo`. Comentarios: «revisar», «N°(08)» o vacío.
+const TIPOS = {
+    'Structural Columns': ['C-65x65', 'C-40x40', 'C-30x60'], 'Structural Framing': ['V-25x50', 'V-30x60'], Floors: ['Losa 20 cm', 'Losa 25 cm'],
+    Walls: ['Muro 15 cm', 'Muro 25 cm', 'Tabique 10 cm'], Doors: ['P-0.90x2.10', 'PCF-04'], Windows: ['V-1.20x1.50'],
+    Pipes: ['PVC SAP', 'HDPE'], 'Pipe Fittings': ['Codo 90'], 'Plumbing Fixtures': ['Inodoro', 'Lavatorio'],
+};
+const COMENTARIOS = ['observado', 'N°(08)', '', '', 'Observado en obra'];
 // Cómo escribe cada modelo el mismo nivel.
 const ESCRITURA = {
     ST: { 1: 'Primer Nivel', 2: 'NIVEL 02', 3: 'Nivel 3', S: 'Nivel Sótano', A: 'Azotea' },
@@ -50,13 +57,16 @@ export function crearFrente(n = 1800) {
         if (cat === 'Pipes') { v.diam = DIAMETROS[Math.floor(a() * DIAMETROS.length)]; f[C.diam] = `${v.diam.toFixed(3)} mm`; f[C.tam] = `${Math.round(v.diam)}ø`; }
         // «Pendiente» está en dos grupos: la de Restricciones tiene datos (3 de cada 4 tuberías); la de Mecánica, ninguno.
         if (cat === 'Pipes') { v.pendienteVacia = i % 4 === 0; if (!v.pendienteVacia) f['Restricciones::Pendiente'] = '1.00%'; }
+        // Sin tocar el azar (los demás bancos cuentan con las mismas filas): tipo y comentario salen del índice.
+        v.tipo = TIPOS[cat][i % TIPOS[cat].length]; f[C.tipo] = v.tipo;
+        v.coment = COMENTARIOS[i % COMENTARIOS.length]; if (v.coment) f[C.coment] = v.coment;
         f._v = v;
         filas.push(f);
     }
     return filas;
 }
 
-export const COLUMNAS = Object.values(C).concat(['Datos de identidad::Comentarios', 'Cotas::Perímetro', 'Mecánica::Sistema', 'Mecánica::Pendiente', 'Restricciones::Pendiente']);
+export const COLUMNAS = Object.values(C).concat(['Cotas::Perímetro', 'Mecánica::Sistema', 'Mecánica::Pendiente', 'Restricciones::Pendiente']);
 
 export function prepararFrente({ n, sinonimos = {} } = {}) {
     const filas = crearFrente(n);

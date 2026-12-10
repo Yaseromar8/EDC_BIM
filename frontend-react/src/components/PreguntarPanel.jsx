@@ -6,9 +6,11 @@
 // que hacen falta, con avance, y la caja NUNCA se bloquea.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { crearVocabulario, entender } from '../lib/preguntar/entender.js';
+import { crearVocabulario, entender, continuar } from '../lib/preguntar/entender.js';
+import { fichaDeIntento, validarFicha } from '../lib/preguntar/ficha.js';
+import { GRAMATICA, RELLENO } from '../lib/preguntar/sinonimos.js';
 import { columnasQuePide, contextoDelFrente, filtroBase, responder, responderSeleccion, valoresDelFrente } from '../lib/preguntar/responder.js';
-import { asegurarColumnas, columnasSinBajar } from '../lib/inventarioPorModelo.js';
+import { asegurarColumnas, columnasSinBajar, estrechoDelInventario, modelosQueFaltan } from '../lib/inventarioPorModelo.js';
 import { inventoryRowKey } from '../lib/inventoryIdentity.js';
 import { EVENTOS } from '../lib/aislamientoTemporal.js';
 import LogoTrazo from './LogoTrazo.jsx';
@@ -101,6 +103,125 @@ function crearCajaDe() {
     };
 }
 
+/**
+ * CARGA INCOMPLETA (10-dic-2026, docs/visor/89 §5). Leer columnas con un tope: si en TOPE_SIN_AVANCE ningún modelo
+ * termina, se corta (la petición en vuelo también) y se dice qué modelos faltaron. Sin ellos no hay cifra: estaría
+ * incompleta. Devuelve { faltan: [{ nombre }], motivo } — faltan vacío: todo leído.
+ */
+const TOPE_SIN_AVANCE = 45000;
+async function leerColumnasConTope(filas, claves, { soloFilas = null, alAvanzar = null } = {}) {
+    if (!claves.length) return { faltan: [], motivo: null };
+    const corte = new AbortController();
+    let reloj = null;
+    const rearmar = () => {
+        clearTimeout(reloj);
+        reloj = setTimeout(() => corte.abort(new DOMException(`sin respuesta en ${TOPE_SIN_AVANCE / 1000} s`, 'TimeoutError')), TOPE_SIN_AVANCE);
+    };
+    let motivo = null;
+    rearmar();
+    try {
+        await asegurarColumnas(filas, claves, { soloFilas, senal: corte.signal, alAvanzar: (h, t) => { rearmar(); alAvanzar?.(h, t); } });
+    } catch (err) {
+        motivo = corte.signal.aborted ? String(corte.signal.reason?.message || 'tiempo agotado') : String(err?.message || err);
+    } finally { clearTimeout(reloj); }
+    const faltan = modelosQueFaltan(filas, claves, soloFilas);
+    return { faltan, motivo: faltan.length ? (motivo || 'no llegaron') : null };
+}
+const avisoDeFaltan = (claves, { faltan, motivo }) => {
+    const que = claves.length <= 3 ? claves.map(nombreCorto).join(', ') : `${claves.length} columnas`;
+    const lista = faltan.slice(0, 4).map(m => m.nombre).join(', ') + (faltan.length > 4 ? ` y ${faltan.length - 4} más` : '');
+    return { tipo: 'aviso', reintentar: true,
+        texto: `No terminé de leer ${que} en ${faltan.length === 1 ? 'un modelo' : `${faltan.length} modelos`}: ${lista} (${motivo}). `
+            + `Sin ${faltan.length === 1 ? 'ese modelo' : 'esos modelos'} la cifra estaría incompleta, así que no la doy.` };
+};
+
+/** ¿El inventario del frente está cargando? `null` mientras carga; una lista (aunque vacía) cuando llegó (App.tagInventory). */
+const PLAZO_INVENTARIO_EN_CAMINO = 120000;   // el mismo que Filtros (filterRuntimeBridge)
+const inventarioCargando = () => !Array.isArray(window.postgresInventory)
+    || (typeof window.__inventarioEnCamino === 'number' && window.__inventarioEnCamino > 0 && Date.now() - window.__inventarioEnCamino < PLAZO_INVENTARIO_EN_CAMINO);
+
+/** ¿Puede ser una categoría la palabra que no se entendió? «placas» sí; «porcentaje», «más», «7» no. */
+const puedeSerCategoria = d => !d.numero && /^[a-zñ ]+$/.test(d.escrito) && d.escrito.split(' ').every(p => p.length >= 4 && !GRAMATICA.has(p) && !RELLENO.has(p));
+
+/**
+ * Los parámetros con dato en unas filas, para «qué parámetros tienen las columnas». En el inventario estrecho, las
+ * columnas bajadas se cuentan en esas filas; las que no se han bajado, con la cifra del modelo entero (exacto: false).
+ */
+function catalogoDeFilas(todas) {
+    const e = estrechoDelInventario(todas);
+    if (!e) return null;
+    let indice = null;
+    return de => {
+        indice ??= new Map(todas.map((f, i) => [f, i]));
+        const salida = new Map();
+        const pos = de.map(f => indice.get(f)).filter(i => i !== undefined);
+        for (const b of e.bloques) {
+            const mias = pos.filter(i => i >= b.desde && i < b.hasta);
+            if (!mias.length) continue;
+            for (const c of b.catalogo.values()) {
+                const ya = salida.get(c.clave);
+                if (b.cargadas.has(c.clave)) {
+                    let n = 0;
+                    for (const i of mias) { const x = todas[i][c.clave]; if (x !== undefined && x !== null && String(x).trim() !== '') n++; }
+                    salida.set(c.clave, { clave: c.clave, n: (ya?.exacto !== false ? (ya?.n || 0) : 0) + n, exacto: ya ? ya.exacto : true });
+                } else salida.set(c.clave, { clave: c.clave, n: (ya?.n || 0) + c.n, exacto: false });
+            }
+        }
+        return [...salida.values()];
+    };
+}
+
+/**
+ * PINTAR Y FILTROS (10-dic-2026, docs/visor/89 §5). El visor tiene un solo juego de colores. Al pintar o quitar colores
+ * desde aquí, el tema de Filtros se apaga de verdad (`filtros-soltar-colores`: se desmarca, no se queda marcado sin
+ * verse). Y cuando Filtros vuelve a encender un tema (`filtros-toman-colores`), lo pintado desde aquí se quita antes,
+ * para que no queden tonos de los dos. El oyente vive en el módulo: vale aunque el panel esté cerrado.
+ */
+let pintadoDesdeAqui = false;
+function quitarMisColores() {
+    if (!pintadoDesdeAqui) return;
+    pintadoDesdeAqui = false;
+    const viewer = window.__mainViewer || window.NOP_VIEWER;
+    for (const m of viewer?.getAllModels?.() || []) viewer.clearThemingColors(m);
+}
+if (typeof window !== 'undefined') window.addEventListener('filtros-toman-colores', quitarMisColores);
+
+/** Pinta elementos (filas) por color en el visor, a trozos para no congelar la página (como Filtros). */
+async function pintarEnVisor(filas, grupos) {
+    const viewer = window.__mainViewer || window.NOP_VIEWER;
+    const THREE = window.THREE;
+    if (!viewer || !THREE) return;
+    window.dispatchEvent(new CustomEvent('filtros-soltar-colores'));
+    pintadoDesdeAqui = true;
+    const color = new Map();
+    for (const g of grupos) for (const k of g.claves) color.set(k, g.hex);
+    const porColor = new Map();
+    for (const f of filas) { const hex = color.get(inventoryRowKey(f)); if (hex) { if (!porColor.has(hex)) porColor.set(hex, []); porColor.get(hex).push(f); } }
+    const modelos = new Map(viewer.getAllModels().map(m => [urnSegura(m.getData()?.urn), m]));
+    for (const m of modelos.values()) viewer.clearThemingColors(m);
+    let hechos = 0;
+    for (const [hex, fs] of porColor) {
+        const rgb = parseInt(hex.slice(1), 16);
+        const v4 = new THREE.Vector4(((rgb >> 16) & 255) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255, 0.6);
+        for (const it of itemsDelVisor(fs)) {
+            const m = modelos.get(urnSegura(it.urn));
+            if (!m) continue;
+            for (const id of it.dbIds) {
+                viewer.setThemingColor(id, v4, m, false);
+                if (++hechos % 5000 === 0) await new Promise(r => setTimeout(r, 0));   // como Filters: rAF se para con la pestaña oculta
+            }
+        }
+    }
+    viewer.impl?.invalidate?.(true, true, true);
+}
+function quitarColoresDelVisor() {
+    window.dispatchEvent(new CustomEvent('filtros-soltar-colores'));
+    pintadoDesdeAqui = false;
+    const viewer = window.__mainViewer || window.NOP_VIEWER;
+    for (const m of viewer?.getAllModels?.() || []) viewer.clearThemingColors(m);
+    viewer?.impl?.invalidate?.(true, true, true);
+}
+
 /** Las filas que están seleccionadas en el visor. */
 function filasSeleccionadas(filas) {
     const viewer = window.__mainViewer || window.NOP_VIEWER;
@@ -120,6 +241,8 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
     const [preparando, setPreparando] = useState(null);   // avance mientras se leen categorías y niveles
     const [pestana, setPestana] = useState('conversacion');   // 'conversacion' | 'referencias' (docs/visor/88)
     const lista = useRef(null);
+    const esperando = useRef(new Map());   // turnos preguntados mientras cargaba el modelo: id -> { frase, op }
+    const ultimo = useRef(null);   // el intento de la última respuesta con cifra: para «¿y en el segundo nivel?», «aíslalas»
 
     // Abierto a la derecha, el cubo de vistas del visor se corre a su izquierda para que no quede tapado.
     const lateral = !!onClose;
@@ -149,18 +272,18 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
         let vivo = true;
         setValores(null);
         listo.current = (async () => {
-            try {
-                await asegurarColumnas(filas, ctx.columnasNecesarias, {
-                    alAvanzar: (h, t) => vivo && t > 1 && setPreparando(h < t ? `Leyendo categorías y niveles: ${h} de ${t} modelos…` : null),
-                });
-            } catch { /* se entiende con lo que haya */ }
+            // Si no terminan, se entiende con lo que haya: cada pregunta las vuelve a pedir y, si siguen faltando, no da cifra.
+            await leerColumnasConTope(filas, ctx.columnasNecesarias, {
+                alAvanzar: (h, t) => vivo && t > 1 && setPreparando(h < t ? `Leyendo categorías y niveles: ${h} de ${t} modelos…` : null),
+            });
             const v = valoresDelFrente(filas, ctx);
-            if (vivo) { setValores(v); setPreparando(null); }
+            if (vivo) { setValores({ de: filas, v }); setPreparando(null); }
             return v;
         })();
         return () => { vivo = false; };
     }, [filas, ctx]);
-    const vocab = useMemo(() => (valores ? crearVocabulario({ ...valores, columnas: claves, sinonimos }) : null), [valores, claves, sinonimos]);
+    // El vocabulario es de ESTAS filas: con un inventario nuevo, el anterior no vale (decía «no hay puertas» al llegar).
+    const vocab = useMemo(() => (valores?.de === filas ? crearVocabulario({ ...valores.v, columnas: claves, sinonimos }) : null), [valores, filas, claves, sinonimos]);
     const vocabRef = useRef(vocab);
     vocabRef.current = vocab;
 
@@ -185,35 +308,66 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
      */
     const preguntar = useCallback(async (frase, op = {}) => {
         if (!frase.trim()) return;
-        const id = Date.now() + Math.random();
+        const id = op.turno ?? (Date.now() + Math.random());   // `turno`: se responde en un turno que ya está (reintentar, esperar)
+        const opTurno = { ...op, turno: undefined };
         const t0 = performance.now();
         const poner = cambios => setHistorial(h => h.map(x => (x.id === id ? { ...x, ...cambios } : x)));
-        setHistorial(h => [...h, { id, pregunta: frase, respuesta: null, avance: 'Preparando…', op }]);
+        if (op.turno) poner({ respuesta: null, avance: 'Preparando…', op: opTurno });
+        else setHistorial(h => [...h, { id, pregunta: frase, respuesta: null, avance: 'Preparando…', op: opTurno }]);
         setTexto('');
         bajar();
+        // ANTES DE QUE CARGUE EL FRENTE no hay nada que contar: se espera y se responde al llegar (no «no hay …»).
+        if (inventarioCargando() || filas !== window.postgresInventory) {
+            poner({ avance: 'Cargando el modelo… respondo cuando termine.' });
+            esperando.current.set(id, { frase, op: opTurno });
+            return;
+        }
         let intento = null, respuesta;
         try {
             if (!vocabRef.current && !op.vocab) await listo.current;
             const v = op.vocab || vocabRef.current || crearVocabulario({ ...valoresDelFrente(filas, ctx), columnas: claves, sinonimos });
             intento = entender(frase, v, { ignorar: op.ignorar || [] });
+            // Seguir la pregunta anterior: «¿y en el segundo nivel?», «aíslalas», «solo los de arquitectura».
+            const sinAnterior = intento.seguimiento === 'fuerte' && !ultimo.current && !intento.dudas.length;
+            if (intento.seguimiento && ultimo.current) intento = continuar(ultimo.current, intento);
             op.ajustar?.(intento);
             const viewer = window.__mainViewer || window.NOP_VIEWER;
-            const limpio = !intento.dudas.length && intento.accion !== 'noPuedo' && !intento.ausentes.length;
+            const limpio = !intento.dudas.length && intento.accion !== 'noPuedo' && !intento.ausentes.length && !sinAnterior;
+            // La ficha (docs/visor/89): toda frase se traduce a la consulta estructurada y se valida; es el contrato.
+            const ficha = limpio && !['seleccionado', 'planta'].includes(intento.accion) ? fichaDeIntento(intento) : null;
+            const validada = ficha ? validarFicha(ficha, { ctx, vocab: v }) : null;
 
             // Las columnas que faltan, solo de los modelos con filas que interesan; el avance se ve, la caja sigue libre.
             const sel = intento.accion === 'seleccionado' ? filasSeleccionadas(filas) : null;
             const pedir = limpio ? columnasQuePide(intento, ctx) : [];
-            if (pedir.length) {
+            let incompleta = null;
+            if (limpio) {   // categoría y niveles en TODOS los modelos (sin ellos no se sabe qué filas cumplen)
+                const lectura = await leerColumnasConTope(filas, ctx.columnasNecesarias, {
+                    alAvanzar: (h, t) => t && poner({ avance: `Leyendo categorías y niveles: ${h} de ${t} ${t === 1 ? 'modelo' : 'modelos'}…` }),
+                });
+                if (lectura.faltan.length) incompleta = avisoDeFaltan(ctx.columnasNecesarias, lectura);
+            }
+            if (pedir.length && !incompleta) {
                 const deSel = sel && new Set(sel.map(inventoryRowKey));
                 const soloFilas = deSel ? (f => deSel.has(inventoryRowKey(f))) : filtroBase(intento, ctx);
                 const nombres = pedir.length <= 3 ? pedir.map(nombreCorto).join(', ') : `${pedir.length} columnas`;
-                await asegurarColumnas(filas, pedir, {
+                const lectura = await leerColumnasConTope(filas, pedir, {
                     soloFilas,
                     alAvanzar: (h, t) => t && poner({ avance: `Leyendo ${nombres}: ${h} de ${t} ${t === 1 ? 'modelo' : 'modelos'}…` }),
                 });
+                if (lectura.faltan.length) incompleta = avisoDeFaltan(pedir, lectura);
             }
 
-            if (limpio && intento.accion === 'mostrarTodo') {
+            if (incompleta) {
+                respuesta = incompleta;
+            } else if (sinAnterior) {
+                respuesta = { tipo: 'pide', texto: '¿Sobre qué? No hay una pregunta anterior en esta conversación: escribe la pregunta entera («las puertas del segundo nivel»).' };
+            } else if (validada && !validada.ok) {
+                respuesta = { tipo: 'aviso', texto: `No pude armar la consulta: ${validada.motivos.join(' ')}` };
+            } else if (limpio && intento.accion === 'quitarColores') {
+                quitarColoresDelVisor();
+                respuesta = { tipo: 'aviso', texto: 'Colores quitados.' };
+            } else if (limpio && intento.accion === 'mostrarTodo') {
                 viewer?.showAll?.();
                 window.dispatchEvent(new CustomEvent(EVENTOS.MOSTRAR_TODO));
                 window.dispatchEvent(new CustomEvent('inventory-isolation-sync', { detail: { elementKeys: [], isolatedExtIds: [] } }));
@@ -225,17 +379,13 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
                 respuesta = !sel.length && enVisor
                     ? { tipo: 'aviso', texto: `Hay ${enVisor.toLocaleString('es-PE')} ${enVisor === 1 ? 'elemento seleccionado' : 'elementos seleccionados'} en el visor, pero ninguno tiene fila en el inventario de este frente (suelen ser piezas internas o de otro frente).` }
                     : responderSeleccion(sel, ctx);
-            } else if (limpio && intento.accion === 'colorear') {
-                const g = intento.grupos[0];
-                const prop = g?.tipo === 'campo' ? g.clave : g?.tipo === 'nivel' ? ctx.clavesNivel[0] : g?.tipo === 'categoria' ? ctx.claveCategoria : null;
-                if (prop) {
-                    window.dispatchEvent(new CustomEvent(EVENTOS.VER_EN_FILTERS, { detail: { propId: prop } }));
-                    respuesta = { tipo: 'aviso', texto: `Coloreado por ${nombreCorto(prop)} en Filtros.` };
-                } else respuesta = { tipo: 'pide', texto: 'Dime por qué colorear: por nivel, por categoría o por una columna.' };
             } else {
-                respuesta = responder(intento, filas, ctx, { cajaDe: intento.revision?.tipo === 'duplicados' ? crearCajaDe() : null });
+                respuesta = responder(intento, filas, ctx, { cajaDe: intento.revision?.tipo === 'duplicados' ? crearCajaDe() : null,
+                    catalogoDe: intento.accion === 'catalogo' ? catalogoDeFilas(filas) : null });
+                if (respuesta.tipo === 'cifra') { respuesta.ficha = ficha; ultimo.current = intento; }
+                if (respuesta.tipo === 'cifra' && respuesta.pintar) await pintarEnVisor(filas, respuesta.pintar);
                 if (respuesta.tipo === 'cifra' && respuesta.claves?.length) {
-                    if (intento.accion === 'ocultar') {
+                    if (intento.accion === 'ocultar' || intento.tambien?.includes('ocultar')) {
                         const set = new Set(respuesta.claves);
                         for (const it of itemsDelVisor(filas.filter(f => set.has(inventoryRowKey(f))))) {
                             const m = viewer?.getAllModels().find(x => urnSegura(x.getData()?.urn) === urnSegura(it.urn));
@@ -255,12 +405,20 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
         bajar();
     }, [filas, ctx, claves, sinonimos, aislar, bajar]);
 
+    // El modelo terminó de cargar (filas nuevas y su vocabulario): se responden los turnos que esperaban.
+    useEffect(() => {
+        if (!vocab || inventarioCargando() || filas !== window.postgresInventory || !esperando.current.size) return;
+        const pendientes = [...esperando.current];
+        esperando.current.clear();
+        for (const [turno, { frase, op }] of pendientes) preguntar(frase, { ...op, turno });
+    }, [vocab, filas, preguntar, revision]);   // `revision`: también si vuelve la misma lista (inventory-ready)
+
     // «placas» es la categoría X: se guarda como sinónimo del frente y se vuelve a preguntar.
     const guardarSinonimo = useCallback((h, palabra, categoria) => {
         const nuevos = { ...sinonimos, [palabra]: [...new Set([...(sinonimos[palabra] || []), categoria])] };
         try { localStorage.setItem(claveSinonimos(frente), JSON.stringify(nuevos)); } catch { /* sin almacén: vale para esta sesión */ }
         setSinonimos(nuevos);
-        preguntar(h.pregunta, { ...h.op, vocab: crearVocabulario({ ...(valores || valoresDelFrente(filas, ctx)), columnas: claves, sinonimos: nuevos }) });
+        preguntar(h.pregunta, { ...h.op, vocab: crearVocabulario({ ...(valores?.de === filas ? valores.v : valoresDelFrente(filas, ctx)), columnas: claves, sinonimos: nuevos }) });
     }, [sinonimos, frente, preguntar, valores, filas, ctx, claves]);
 
     const columnasElegibles = useMemo(() => [...claves].sort((a, b) => nombreCorto(a).localeCompare(nombreCorto(b), 'es')), [claves]);
@@ -279,7 +437,7 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
             if (!dudas.length) return <div className="preguntar-opciones">{SUGERENCIAS.map(s => <button key={s} className="preguntar-sugerencia" onClick={() => preguntar(s)}><span aria-hidden="true">↪</span>{s}</button>)}</div>;
             return (
                 <div className="preguntar-opciones">
-                    {dudas.filter(d => !d.numero).map(d => (
+                    {dudas.filter(puedeSerCategoria).map(d => (
                         <label key={d.escrito} className="preguntar-opcion">
                             <span>«{d.escrito}» es la categoría…</span>
                             <select className="preguntar-select" defaultValue="" onChange={e => e.target.value && guardarSinonimo(h, d.escrito, e.target.value)}>
@@ -317,7 +475,7 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
             <div className="preguntar-cabeza">
                 <span className="preguntar-titulo"><IconoPreguntar />Preguntar</span>
                 <span className="preguntar-cabeza-acciones">
-                    {historial.length > 0 && pestana === 'conversacion' && <button className="preguntar-nueva" onClick={() => setHistorial([])} title="Nueva conversación" aria-label="Nueva conversación">+</button>}
+                    {historial.length > 0 && pestana === 'conversacion' && <button className="preguntar-nueva" onClick={() => { setHistorial([]); ultimo.current = null; }} title="Nueva conversación" aria-label="Nueva conversación">+</button>}
                     {onClose && <button className="preguntar-cerrar" onClick={onClose} title="Cerrar" aria-label="Cerrar">×</button>}
                 </span>
             </div>
@@ -360,9 +518,11 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
                                     {!problema && r.cabeza && r.notas?.map((n, i) => <p key={i} className="preguntar-nota">{conPastillas(n)}</p>)}
                                     {!problema && !r.cabeza && <div className={r.tipo === 'cifra' ? 'preguntar-cifra' : 'preguntar-aviso-texto'}>{r.tipo === 'cifra' ? conCifra(r.texto) : conPastillas(r.texto)}</div>}
                                     {opciones(h)}
+                                    {r.reintentar && <button className="preguntar-boton" onClick={() => preguntar(h.pregunta, { ...h.op, turno: h.id })}>Reintentar</button>}
                                     {r.tabla && (() => {
                                         const numericas = r.tabla.columnas.map((_, j) => r.tabla.filas.length > 0 && r.tabla.filas.every(f => f.celdas[j] === '—' || NUMERICA.test(String(f.celdas[j]))));
-                                        const celda = (c, j) => <td key={j} className={numericas[j] ? 'preguntar-num' : undefined}>{c}</td>;
+                                        const celda = (c, j, i = -1) => <td key={j} className={numericas[j] ? 'preguntar-num' : undefined}>
+                                            {j === 0 && i >= 0 && r.tabla.colores?.[i] && <span className="preguntar-muestra" style={{ background: r.tabla.colores[i] }} aria-hidden="true" />}{c}</td>;
                                         return (
                                             <div className="preguntar-tabla-caja">
                                                 <div className="preguntar-tabla-barra">
@@ -373,10 +533,10 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
                                                     <thead><tr>{r.tabla.columnas.map((c, i) => <th key={i} className={numericas[i] ? 'preguntar-num' : undefined}>{c}</th>)}</tr></thead>
                                                     <tbody>{r.tabla.filas.slice(0, MAX_FILAS_TABLA).map((f, i) => (
                                                         <tr key={i} title="Aislar estos elementos" onClick={() => f.claves?.length && aislar(f.claves)}>
-                                                            {f.celdas.map(celda)}
+                                                            {f.celdas.map((c, j) => celda(c, j, i))}
                                                         </tr>
                                                     ))}</tbody>
-                                                    {r.tabla.total && <tfoot><tr>{r.tabla.total.map(celda)}</tr></tfoot>}
+                                                    {r.tabla.total && <tfoot><tr>{r.tabla.total.map((c, j) => celda(c, j))}</tr></tfoot>}
                                                 </table>
                                                 {r.tabla.filas.length > MAX_FILAS_TABLA && <div className="preguntar-tenue preguntar-tabla-pie">Se muestran {MAX_FILAS_TABLA} de {r.tabla.filas.length} filas; copiar las lleva todas.</div>}
                                             </div>
@@ -393,6 +553,11 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
                                             <summary>Cómo lo calculé{h.ms != null ? ` · ${tiempo(h.ms)}` : ''}</summary>
                                             <div>Entendí: {conPastillas(r.entendi)}</div>
                                             <div>Sale de las mismas filas que la Planilla.</div>
+                                            {r.ficha && <div className="preguntar-ficha">
+                                                <span>Consulta (ficha)</span>
+                                                <button onClick={() => navigator.clipboard?.writeText(JSON.stringify(r.ficha, null, 2))} title="Copiar la ficha" aria-label="Copiar la ficha"><IconoCopiar /></button>
+                                                <pre>{JSON.stringify(r.ficha, null, 1)}</pre>
+                                            </div>}
                                         </details>
                                     )}
                                 </div>
@@ -459,6 +624,11 @@ body.preguntar-abierto .viewcubeWrapper { right: 359px !important; }
 .preguntar-opcion { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #30302e; }
 .preguntar-boton { align-self: flex-start; background: #ffffff; border: 1px solid #cccac0; border-radius: 4px; padding: 5px 10px; color: #30302e; font-size: 13px; cursor: pointer; text-align: left; }
 .preguntar-boton:hover { border-color: #8a8880; }
+.preguntar-muestra { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.preguntar-ficha { margin-top: 6px; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 6px; }
+.preguntar-ficha > span { color: #8a8880; font-size: 11px; }
+.preguntar-ficha > button { display: inline-flex; background: none; border: none; color: #72706b; padding: 2px; cursor: pointer; }
+.preguntar-ficha > pre { grid-column: 1 / -1; margin: 0; max-height: 160px; overflow: auto; font-size: 10.5px; line-height: 1.35; background: #f7f6f1; border-radius: 4px; padding: 6px 8px; white-space: pre-wrap; word-break: break-all; }
 .preguntar-tabla-caja { margin-top: 10px; border: 1px solid #e8e6dc; border-radius: 6px; overflow: hidden; }
 .preguntar-tabla-barra { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 4px 10px; color: #8a8880; font-size: 11px; }
 .preguntar-tabla-barra button { display: inline-flex; background: none; border: none; color: #72706b; padding: 4px; border-radius: 3px; cursor: pointer; }

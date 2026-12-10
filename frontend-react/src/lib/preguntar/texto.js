@@ -7,9 +7,13 @@ export function normalizar(s) {
     return String(s ?? '')
         .normalize('NFD').replace(/[̀-ͯ]/g, '')
         .toLowerCase()
-        .replace(/[«»“”"]/g, ' " ')
+        .replace(/(\d),(\d)/g, '$1.$2')                                     // «2,5» es 2.5 (coma decimal)
+        .replace(/[«»“”]/g, '"')
+        // Un texto entre comillas («"PCF-04"») no son pulgadas aunque acabe en cifra: la comilla que abre no va tras un número.
+        .replace(/(^|[^\d\s])(\s*)"([^"]+)"/g, '$1$2 \uE000 $3 \uE000 ')
         .replace(/[¿?¡!,;:()[\]{}]/g, ' ')
         .replace(/(\d)\s*(?:"|''|(?:pulgadas?|pulg|in)\b)/g, '$1 pulg')
+        .replace(/[\uE000"]/g, ' " ')
         .replace(/(\d)(mm|cm|m|ml|m2|m3|kg)\b/g, '$1 $2')                // «110mm» → «110 mm»
         .replace(/(\d)\s*[°º]/g, '$1')                                     // «1°» → «1»
         .replace(/\s+/g, ' ')

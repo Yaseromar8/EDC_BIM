@@ -4059,6 +4059,8 @@ function App() {
     const progress = e => setFilterProgress(e.detail);
     const reset = () => { setFilterSelections({}); setFilterColors({}); };
     const select = e => setFilterSelections(e.detail);
+    const colores = e => setFilterColors(e.detail || {});   // otra herramienta pintó: el tema de Filtros se apaga (docs/visor/89 §5)
+    window.addEventListener('filter-intent-colors', colores);
     window.addEventListener('filter-result', handleFiltersCalculated);
     window.addEventListener('filter-progress', progress);
     window.addEventListener('filter-intent-reset', reset);
@@ -4068,6 +4070,7 @@ function App() {
       window.removeEventListener('filter-progress', progress);
       window.removeEventListener('filter-intent-reset', reset);
       window.removeEventListener('filter-intent-selection', select);
+      window.removeEventListener('filter-intent-colors', colores);
     };
   }, []);
 
