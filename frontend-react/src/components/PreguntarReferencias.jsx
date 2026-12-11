@@ -309,6 +309,7 @@ const CSS = `
 .pref-alta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 14px; }
 .pref-alta input:not([type=checkbox]) { flex: 1 1 150px; min-width: 0; font: inherit; font-size: 12px; padding: 5px 8px; border: 1px solid #d9d7cc; border-radius: 4px; }
 .pref-alta label { font-size: 12px; display: inline-flex; gap: 4px; align-items: center; }
+.pref-alta select { font: inherit; font-size: 12px; height: 26px; padding: 0 4px; border: 1px solid #d9d7cc; border-radius: 4px; background: #ffffff; color: #30302e; }
 .pref-quitar { background: none; border: none; color: #8a8880; cursor: pointer; font-size: 15px; line-height: 1; padding: 2px 6px; border-radius: 3px; }
 .pref-quitar:hover { color: #141413; background: #f1f0e8; }
 .pref-lectura { font-size: 12px; border: 1px solid #e8e6dc; border-radius: 6px; padding: 6px 10px; margin: 6px 0; }
