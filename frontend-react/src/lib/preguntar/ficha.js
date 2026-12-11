@@ -26,9 +26,12 @@
 //   contarGrupos bool                                         «cuántos niveles»: la cifra es el número de grupos
 //   ordenar      null | { dir: 'desc' | 'asc', limite?: entero > 0, objetivo: 'grupos' | 'elementos' }
 //   revision     null | { tipo: 'vacio', columna } | { tipo: 'sinNivel' | 'sinPartida' | 'duplicados' | 'nivelesMal' }
+//                       | { tipo: 'repetidosEntreModelos' }   el mismo elemento de Revit en dos o más modelos, por par y categoría
 //                       | { tipo: 'estandar', cumplen?: true }   el estándar del frente (docs/visor/91): los que no lo
 //                                                                cumplen, o los que sí con `cumplen`
 //   porcentaje   bool   la parte es la ficha entera; el total, solo los filtros con `enTotal` (ninguno: el frente)
+//   sinRepetidos bool   quita las copias de un elemento que está en dos modelos (mismo elemento de Revit): cuenta y suma
+//                       cada uno una vez (11-dic-2026)
 //
 // `columna` es una clave «Grupo::Nombre» del frente, un nombre común («tipo», «familia», «comentarios», «marca»,
 // «material», «sistema», «descripción»: se usa la columna que tenga datos) o una virtual (@nivel, @modelo, @archivo,
@@ -40,7 +43,7 @@ import { normalizar } from './texto.js';
 
 export const VERSION_DE_FICHA = 1;
 export const ACCIONES = ['contar', 'sumar', 'revisar', 'catalogo', 'quitarColores', 'mostrarTodo'];
-export const CAMPOS = ['version', 'accion', 'ver', 'pintar', 'filtros', 'medida', 'agrupar', 'contarGrupos', 'ordenar', 'revision', 'porcentaje'];
+export const CAMPOS = ['version', 'accion', 'ver', 'pintar', 'filtros', 'medida', 'agrupar', 'contarGrupos', 'ordenar', 'revision', 'porcentaje', 'sinRepetidos'];
 export const CAMPOS_DE_FILTRO = {
     categoria: ['valores'], nivel: ['valores'], disciplina: ['valores'], valor: ['columna', 'texto', 'numero', 'unidad'],
     diametro: ['numero', 'unidad'], comparar: ['columna', 'medida', 'op', 'valor', 'valor2', 'unidad'], contiene: ['columna', 'texto'],
@@ -48,7 +51,7 @@ export const CAMPOS_DE_FILTRO = {
 };
 const MEDIDAS = { volumen: ['volumen', 'volume'], area: ['area', 'área'], longitud: ['longitud', 'length'], peso: ['peso', 'weight'] };
 export const GRUPOS = ['nivel', 'categoria', 'modelo', 'disciplina'];
-export const REVISIONES = ['vacio', 'sinNivel', 'sinPartida', 'duplicados', 'nivelesMal', 'estandar'];
+export const REVISIONES = ['vacio', 'sinNivel', 'sinPartida', 'duplicados', 'repetidosEntreModelos', 'nivelesMal', 'estandar'];
 export const VIRTUALES = ['@nivel', '@modelo', '@archivo', '@familia', '@nombre'];
 const OPS = ['>', '<', '>=', '<=', 'entre'];
 const esObjeto = x => x && typeof x === 'object' && !Array.isArray(x);
@@ -88,6 +91,7 @@ export function fichaDeIntento(i) {
     if (i.orden) ficha.ordenar = { dir: i.orden.dir, objetivo: i.orden.objetivo, ...(i.orden.limite ? { limite: i.orden.limite } : {}) };
     if (i.revision) ficha.revision = { tipo: i.revision.tipo, ...(i.revision.cumplen ? { cumplen: true } : {}), ...(i.revision.tipo === 'vacio' && i.revision.parametro ? { columna: columnaDe({ nombre: i.revision.nombre, clave: i.revision.parametro }) } : {}) };
     if (i.porcentaje) ficha.porcentaje = true;
+    if (i.sinRepetidos) ficha.sinRepetidos = true;
     return ficha;
 }
 
@@ -249,6 +253,9 @@ export function validarFicha(ficha, { ctx, vocab }) {
     if (ficha.porcentaje !== undefined && typeof ficha.porcentaje !== 'boolean') mal('«porcentaje» es true o false.');
     if (ficha.porcentaje && ['catalogo', 'quitarColores', 'mostrarTodo'].includes(ficha.accion)) mal('«porcentaje» no va con esa acción.');
     if (filtros.some(f => f.enTotal) && !ficha.porcentaje) mal('«enTotal» solo tiene sentido con «porcentaje».');
+    if (ficha.sinRepetidos !== undefined && typeof ficha.sinRepetidos !== 'boolean') mal('«sinRepetidos» es true o false.');
+    if (ficha.sinRepetidos && ['catalogo', 'quitarColores', 'mostrarTodo'].includes(ficha.accion)) mal('«sinRepetidos» no va con esa acción.');
+    if (ficha.sinRepetidos && revision?.tipo === 'repetidosEntreModelos') mal('«sinRepetidos» no va con la revisión de repetidos entre modelos: esa revisión los busca.');
     if (motivos.length) return { ok: false, motivos };
 
     const tambien = [];
@@ -258,6 +265,7 @@ export function validarFicha(ficha, { ctx, vocab }) {
         frase: '', accion: ficha.accion, tambien, medida, filtros, grupos, contarGrupos: ficha.contarGrupos === true, revision,
         ausentes: [], noPuedo: [], dudas: [], ignoradas: [], orden, porcentaje: ficha.porcentaje === true,
         catalogo: ficha.accion === 'catalogo' ? { tipo: 'parametros' } : null, color, seguimiento: null, donde: false, deFicha: true,
+        sinRepetidos: ficha.sinRepetidos === true,
     };
     return { ok: true, intento, ficha };
 }

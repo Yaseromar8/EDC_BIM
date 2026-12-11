@@ -291,7 +291,8 @@ function conCabeza(r, cabeza, ...notas) {
 // ── Lo que se entendió, en palabras ───────────────────────────────────────────────────────────────────────────────
 const VERBO = { contar: 'Contar', sumar: 'Sumar', aislar: 'Aislar', ocultar: 'Ocultar', revisar: 'Revisar', colorear: 'Pintar', catalogo: 'Parámetros de' };
 const REVISION = { vacio: p => `${p ? nombreCorto(p) : 'parámetro'} vacío`, sinNivel: () => 'sin nivel', sinPartida: () => 'sin código de partida',
-    duplicados: () => 'duplicados', nivelesMal: () => 'niveles mal escritos', estandar: () => 'según el estándar del frente' };
+    duplicados: () => 'duplicados', repetidosEntreModelos: () => 'repetidos entre modelos', nivelesMal: () => 'niveles mal escritos',
+    estandar: () => 'según el estándar del frente' };
 /** Lo entendido, en palabras («Contar · Walls · nivel «Nivel 1»»): lo que dice una frase aprendida. */
 export function descripcionDelIntento(intento) { return entendido(intento); }
 function entendido(intento, { campo = null, diametro = null } = {}) {
@@ -317,6 +318,7 @@ function entendido(intento, { campo = null, diametro = null } = {}) {
     }
     if (intento.grupos.length) partes.push(`por ${lista(intento.grupos.map(g => nombreDeGrupo(g).toLowerCase()))}`);
     if (intento.orden) partes.push(`ordenado de ${intento.orden.dir === 'desc' ? 'más a menos' : 'menos a más'}${intento.orden.limite === 1 ? ', el primero' : intento.orden.limite ? `, los ${intento.orden.limite} primeros` : ''}`);
+    if (intento.sinRepetidos) partes.push('sin repetidos entre modelos');
     if (intento.color) partes.push(`pintar de ${intento.color.nombre}`);
     if (intento.sigue) partes.push(`sobre la pregunta anterior («${intento.sigue}»)`);
     if (intento.ignoradas?.length) partes.push(`sin tener en cuenta ${lista(comillas(intento.ignoradas))}`);
@@ -340,7 +342,8 @@ export function responder(intento, filas, ctx, op = {}) {
     if (r.tipo !== 'cifra') return r;
     if (intento.orden?.objetivo === 'grupos' && r.tabla?.filas?.length) ordenarGrupos(intento, r);
     if (intento.accion === 'colorear' || intento.tambien?.includes('colorear')) r = pintar(intento, r);
-    return r.tipo === 'cifra' ? rematar(intento, r, filas, ctx) : r;
+    // La revisión de repetidos entre modelos ya los dice: sin la nota de «dos veces».
+    return r.tipo === 'cifra' ? rematar(intento, r, filas, ctx, { repetidas: intento.revision?.tipo !== 'repetidosEntreModelos' }) : r;
 }
 
 // ── Lo que lleva TODA cifra (10-dic-2026, docs/visor/89 §7) ─────────────────────────────────────────────────────────
@@ -396,6 +399,77 @@ function notaDeRepetidas(claves, filas, ctx, esSuma) {
     return `${plural(sobran, 'elemento está', 'elementos están')} dos veces: el mismo elemento de Revit en dos modelos `
         + `(por ejemplo ${ej[0].nombre ?? ej[0].id}, en ${lista([...new Set(ej.map(x => x.archivo))])}). `
         + `${esSuma ? 'La suma los cuenta dos veces, como la Planilla; sin repetir serían' : 'Sin repetir serían'} ${plural(claves.length - sobran, 'elemento', 'elementos')}.`;
+}
+
+/**
+ * «sin repetidos»: de `de`, cada elemento de Revit una sola vez. Se queda la primera copia en el orden de las filas
+ * del frente (el mismo orden siempre); las demás copias se quitan. → { filas, quitadas }.
+ */
+export function quitarRepetidas(de, filas, ctx) {
+    const rep = repetidasEntreModelos(filas, ctx);
+    if (!rep.size) return { filas: de, quitadas: 0 };
+    const vistos = new Set();
+    const quedan = [];
+    for (const f of de) {
+        const x = rep.get(inventoryRowKey(f));
+        if (x) { if (vistos.has(x.id)) continue; vistos.add(x.id); }
+        quedan.push(f);
+    }
+    return { filas: quedan, quitadas: de.length - quedan.length };
+}
+function notaDeSinRepetidos(intento, sinRep, conRepetidos) {
+    if (!sinRep.quitadas) return 'Sin repetidos: ninguno de estos elementos está en dos modelos; la cifra es la misma.';
+    const quite = `Sin repetidos: quité ${plural(sinRep.quitadas, 'copia', 'copias')} (el mismo elemento de Revit en dos modelos).`;
+    const campo = intento.accion === 'sumar' ? intento.medida?.clave : null;
+    if (campo) {
+        const con = textoDeResultado(calcular(conRepetidos, campo, 'suma')).replace(/^Σ /, '') || 'sin dato numérico';
+        return `${quite} Con ellas serían ${con} en ${plural(conRepetidos.length, 'elemento', 'elementos')}.`;
+    }
+    return `${quite} Con ellas serían ${plural(conRepetidos.length, 'elemento', 'elementos')}.`;
+}
+
+/**
+ * Revisión «repetidos entre modelos»: los elementos de Revit (mismo UniqueId) que están en dos o más modelos, entre
+ * los de `de`. Tabla por par de modelos y categoría; cada fila aísla todas las copias. «De más» = copias − elementos.
+ */
+function revisarRepetidosEntreModelos(intento, de, ctx) {
+    const idDe = f => f.external_id ?? f.externalId ?? null;
+    const porId = new Map();
+    for (const f of de) { const id = idDe(f); if (!id) continue; if (!porId.has(id)) porId.set(id, []); porId.get(id).push(f); }
+    const grupos = [...porId.values()].filter(g => new Set(g.map(ctx.urnDe)).size > 1);
+    const malas = grupos.flat();
+    const sobran = malas.length - grupos.length;
+    const criterio = 'Repetido = el mismo elemento de Revit (mismo UniqueId) en dos o más modelos del frente. Las cifras de Preguntar y de la Planilla los cuentan una vez por modelo; para contarlos una sola vez, pide «sin repetidos».';
+    if (!grupos.length) return conCabeza({ tipo: 'cifra', entendi: entendido(intento), claves: [], tabla: null, aislar: false },
+        `Ningún elemento está en dos modelos, de ${plural(de.length, 'elemento revisado', 'elementos revisados')}.`, criterio);
+    let tabla;
+    if (intento.grupos.length) tabla = tablaPor(malas, intento.grupos, ctx, null, intento.orden);
+    else {
+        const cat = f => (ctx.claveCategoria ? ctx.valorDe(f, ctx.claveCategoria) : null) ?? SIN;
+        const mapa = new Map();
+        for (const g of grupos) {
+            const modelos = [...new Set(g.map(f => ctx.valorDe(f, '@archivo')))].sort((a, b) => a.localeCompare(b, 'es', { numeric: true })).join(' + ');
+            const k = JSON.stringify([modelos, cat(g[0])]);
+            if (!mapa.has(k)) mapa.set(k, { modelos, categoria: cat(g[0]), elementos: 0, copias: [] });
+            const x = mapa.get(k); x.elementos++; x.copias.push(...g);
+        }
+        const filasT = [...mapa.values()].sort((a, b) => (b.copias.length - b.elementos) - (a.copias.length - a.elementos) || a.modelos.localeCompare(b.modelos, 'es'));
+        tabla = { columnas: ['Modelos', 'Categoría', 'Elementos', 'Copias', 'De más'],
+            filas: filasT.map(x => ({ celdas: [x.modelos, x.categoria, x.elementos.toLocaleString('es-PE'), x.copias.length.toLocaleString('es-PE'),
+                (x.copias.length - x.elementos).toLocaleString('es-PE')], claves: x.copias.map(inventoryRowKey) })),
+            total: filasT.length > 1 ? ['Total', '', grupos.length.toLocaleString('es-PE'), malas.length.toLocaleString('es-PE'), sobran.toLocaleString('es-PE')] : null };
+    }
+    return conCabeza({ tipo: 'cifra', entendi: entendido(intento), claves: malas.map(inventoryRowKey), tabla,
+        aislar: intento.tambien.includes('aislar') || intento.accion === 'aislar' },
+    `${plural(grupos.length, 'elemento de Revit está', 'elementos de Revit están')} en más de un modelo: ${plural(malas.length, 'copia', 'copias')}, ${sobran.toLocaleString('es-PE')} de más.`,
+    'Cada fila de la tabla aísla todas sus copias.', criterio);
+}
+/** En la revisión de duplicados (misma caja), se avisa de los repetidos ENTRE modelos, que son otra revisión. */
+function notaDeOtrosRepetidos(filas, ctx) {
+    const rep = repetidasEntreModelos(filas, ctx);
+    if (!rep.size) return '';
+    const ids = new Set([...rep.values()].map(x => x.id));
+    return `Aparte, ${plural(rep.size - ids.size, 'copia está', 'copias están')} repetida${rep.size - ids.size === 1 ? '' : 's'} entre modelos (el mismo elemento de Revit en dos modelos): pregunta «repetidos entre modelos».`;
 }
 
 /** «Parámetros revisados: …»: las columnas que decidieron la cifra, escritas enteras, y cómo se leen nivel, categoría y disciplina. */
@@ -467,11 +541,15 @@ function responderBase(intento, filas, ctx, { cajaDe = null, catalogoDe = null }
         }
     }
     const deValor = intento.filtros.filter(f => DE_VALOR.includes(f.tipo));
-    const de = filtrar(base, deValor, ctx);
+    const conRepetidos = filtrar(base, deValor, ctx);
     // La condición la cumplen todos («muros sin comentarios» cuando ningún muro tiene comentario): la cifra es el total y se dice.
-    const todos = deValor.some(f => f.tipo !== 'claves') && de.length && de.length === base.length
-        ? `Todos los ${plural(de.length, 'elemento', 'elementos')} cumplen la condición: no quitó ninguno.` : '';
-    const conTodos = r => (todos && r.tipo === 'cifra' ? conCabeza(r, r.cabeza ?? r.texto, ...(r.notas || []), todos) : r);
+    const todos = deValor.some(f => f.tipo !== 'claves') && conRepetidos.length && conRepetidos.length === base.length
+        ? `Todos los ${plural(conRepetidos.length, 'elemento', 'elementos')} cumplen la condición: no quitó ninguno.` : '';
+    // «sin repetidos»: cada elemento de Revit una vez, aunque esté en dos modelos. Lo que se quitó, y la cifra con ellos, se dice.
+    const sinRep = intento.sinRepetidos ? quitarRepetidas(conRepetidos, filas, ctx) : null;
+    const de = sinRep ? sinRep.filas : conRepetidos;
+    const notaSinRep = sinRep ? notaDeSinRepetidos(intento, sinRep, conRepetidos) : '';
+    const conTodos = r => (r.tipo === 'cifra' && (todos || notaSinRep) ? conCabeza(r, r.cabeza ?? r.texto, ...(r.notas || []), todos, notaSinRep) : r);
 
     if (intento.accion === 'catalogo') return catalogo(intento, de, ctx, catalogoDe);
     if (intento.orden?.objetivo === 'elementos') return conTodos(ordenarElementos(intento, de, ctx));
@@ -485,7 +563,7 @@ function responderBase(intento, filas, ctx, { cajaDe = null, catalogoDe = null }
         const nota = r.sinDato ? ` ${plural(r.sinDato, 'elemento no tiene', 'elementos no tienen')} dato.` : '';
         return conCabeza({ tipo: 'cifra', entendi: entendido(intento, { campo, diametro }),
             claves: de.map(inventoryRowKey), tabla: intento.grupos.length ? tablaPor(de, intento.grupos, ctx, campo, intento.orden) : null,
-            aislar: intento.tambien.includes('aislar') }, `${total} en ${plural(r.conDato, 'elemento', 'elementos')}.`, nota, notaDeMedida(intento, de, base), todos);
+            aislar: intento.tambien.includes('aislar') }, `${total} en ${plural(r.conDato, 'elemento', 'elementos')}${sinRep ? ' sin repetir' : ''}.`, nota, notaDeMedida(intento, de, base), todos, notaSinRep);
     }
 
     // contar / aislar / ocultar / colorear: el recuento siempre, y la tabla si se agrupa.
@@ -493,13 +571,13 @@ function responderBase(intento, filas, ctx, { cajaDe = null, catalogoDe = null }
         const t = tablaPor(de, intento.grupos, ctx, null, intento.orden);
         const g = intento.grupos[0];
         return conCabeza({ tipo: 'cifra', entendi: entendido(intento), claves: de.map(inventoryRowKey), tabla: t, aislar: false },
-            `${plural(t.filas.length, nombreDeGrupo(g).toLowerCase(), pluralDeGrupo(g))}, con ${plural(de.length, 'elemento', 'elementos')} en total.`, todos);
+            `${plural(t.filas.length, nombreDeGrupo(g).toLowerCase(), pluralDeGrupo(g))}, con ${plural(de.length, 'elemento', 'elementos')} en total.`, todos, notaSinRep);
     }
     // 0 con un filtro de medida: se dice qué medidas hay, para que el cero se pueda comprobar.
     return conCabeza({ tipo: 'cifra', entendi: entendido(intento, { diametro }),
         claves: de.map(inventoryRowKey), tabla: intento.grupos.length ? tablaPor(de, intento.grupos, ctx, null, intento.orden) : null,
         aislar: ['aislar', 'ocultar'].includes(intento.accion) || intento.tambien.includes('aislar') },
-        `${plural(de.length, 'elemento', 'elementos')}.`, notaDeMedida(intento, de, base), todos);
+        `${plural(de.length, 'elemento', 'elementos')}${sinRep ? ' sin repetir' : ''}.`, notaDeMedida(intento, de, base), todos, notaSinRep);
 }
 
 /**
@@ -542,6 +620,7 @@ function revisar(intento, de, ctx, cajaDe, filas = de) {
         return resultado(de.filter(f => vacio(f[ctx.clavePartida])));
     }
     if (tipo === 'nivelesMal') return nivelesMalEscritos(de, ctx, intento);
+    if (tipo === 'repetidosEntreModelos') return revisarRepetidosEntreModelos(intento, de, ctx);
     if (tipo === 'estandar') return segunElEstandar(intento, de, filas, ctx, grupos);
     if (tipo === 'duplicados') {
         if (!cajaDe) return { tipo: 'aviso', texto: 'Para buscar duplicados hace falta el modelo cargado en el visor.' };
@@ -630,9 +709,11 @@ export function duplicados(filas, ctx, cajaDe, intento = { accion: 'revisar', re
     const malas = repetidos.flat();
     const nota = sinCaja ? ` ${plural(sinCaja, 'elemento', 'elementos')} sin geometría en el visor no se pudieron mirar.` : '';
     return conCabeza({ tipo: 'cifra', entendi: entendido(intento),
-        claves: malas.map(inventoryRowKey), tabla: malas.length ? tablaPor(malas, [{ tipo: 'disciplina' }, { tipo: 'categoria' }], ctx) : null, aislar: false },
+        // «por modelo», «por nivel»: la tabla va como se pidió (antes, siempre por disciplina y categoría).
+        claves: malas.map(inventoryRowKey), tabla: malas.length ? tablaPor(malas, intento.grupos?.length ? intento.grupos : [{ tipo: 'disciplina' }, { tipo: 'categoria' }], ctx, null, intento.orden) : null,
+        aislar: intento.tambien?.includes('aislar') ?? false },
         `${plural(repetidos.length, 'sitio', 'sitios')} con elementos duplicados: ${plural(malas.length, 'elemento', 'elementos')}, ${sobran.toLocaleString('es-PE')} de más.`,
-        nota, 'Duplicado = mismo modelo, misma categoría y misma caja al milímetro.');
+        nota, 'Duplicado = mismo modelo, misma categoría y misma caja al milímetro.', notaDeOtrosRepetidos(filas, ctx));
 }
 
 /** «¿Qué tengo seleccionado?»: las propiedades principales de uno, o una lista si son varios. */
@@ -711,7 +792,8 @@ function porcentaje(intento, filas, ctx, op) {
     const intentoTotal = { ...intento, porcentaje: null, orden: null, revision: null, medida: null, accion: 'contar', tambien: [], grupos: [], contarGrupos: false,
         sigue: null, ignoradas: [], color: null,
         filtros: intento.filtros.filter(delTotal) };
-    const total = filtrar(filtrar(filas, intentoTotal.filtros.filter(f => SIMPLES.includes(f.tipo)), ctx), intentoTotal.filtros.filter(f => DE_VALOR.includes(f.tipo)), ctx);
+    const totalConRepetidos = filtrar(filtrar(filas, intentoTotal.filtros.filter(f => SIMPLES.includes(f.tipo)), ctx), intentoTotal.filtros.filter(f => DE_VALOR.includes(f.tipo)), ctx);
+    const total = intento.sinRepetidos ? quitarRepetidas(totalConRepetidos, filas, ctx).filas : totalConRepetidos;
     const enParte = new Set(parte.claves || []);
     const pct = (a, b) => (b ? `${(100 * a / b).toLocaleString('es-PE', { maximumFractionDigits: 1 })} %` : '—');
     const descTotal = intentoTotal.filtros.length ? entendido({ ...intentoTotal, accion: 'contar' }).replace(/^Contar · /, '') : 'todos los elementos del frente';

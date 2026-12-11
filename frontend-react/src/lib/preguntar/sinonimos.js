@@ -114,9 +114,20 @@ export const REVISIONES = [
     ['sinNivel', ['sin nivel', 'no tienen nivel', 'no tiene nivel', 'sin level', 'nivel vacio']],
     ['sinPartida', ['sin codigo de partida', 'sin partida', 'sin partidas', 'sin codigo', 'partida vacia', 'codigo de partida vacio',
         'codigo vacio']],
+    // El mismo elemento de Revit (mismo UniqueId) en dos o más modelos del frente (11-dic-2026). Antes que «duplicados»,
+    // que es otra cosa: mismo modelo, misma caja.
+    ['repetidosEntreModelos', ['repetidos entre modelos', 'repetidas entre modelos', 'duplicados entre modelos', 'duplicadas entre modelos',
+        'repetidos entre los modelos', 'duplicados entre los modelos', 'repetidos en dos modelos', 'repetidos en varios modelos',
+        'repetidos en otro modelo', 'repetidos en otros modelos', 'en mas de un modelo', 'estan en dos modelos', 'estan dos veces']],
     ['duplicados', ['elementos duplicados', 'elementos repetidos', 'duplicados', 'duplicadas', 'duplicado', 'repetidos', 'repetidas',
         'superpuestos', 'superpuestas']],
 ];
+// «sin repetidos»: contar y sumar quitando las copias de un elemento que está en dos modelos (11-dic-2026). Se busca
+// exacta y antes que las revisiones: si no, «repetidos» se leía como la revisión de duplicados.
+export const SIN_REPETIDOS = ['sin repetidos', 'sin repetidas', 'sin repetir', 'sin los repetidos', 'sin las repetidas', 'sin duplicados',
+    'sin duplicadas', 'sin los duplicados', 'sin las duplicadas', 'sin repeticiones', 'quitando los repetidos', 'quitando repetidos',
+    'sin contar los repetidos', 'sin contar repetidos', 'sin contar los duplicados', 'descontando los repetidos', 'descontando repetidos',
+    'sin contar dos veces', 'sin elementos repetidos'];
 // EL ESTÁNDAR DEL FRENTE (docs/visor/91): las reglas del Excel de requisitos. Se buscan ANTES que «lo que no se
 // calcula»: «no cumplen el estándar» es una revisión de datos, no de normas. `cumplen`: se piden los que sí cumplen.
 export const ESTANDAR = {

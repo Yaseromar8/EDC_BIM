@@ -8,7 +8,8 @@
 //   agrupar     por nivel / modelo / categoría / tipo / familia / una columna («por», «cada», «qué tipos… hay»)
 //   ordenar     «qué nivel tiene más…», «las 10 columnas de mayor volumen»
 //   porcentaje  «qué porcentaje de los elementos no tiene nivel»: lo que va antes de «que/no/es/son…» es el total
-//   revisión    vacío, sin nivel, sin partida, duplicados, niveles mal escritos
+//   revisión    vacío, sin nivel, sin partida, duplicados, repetidos entre modelos, niveles mal escritos
+//   sin repetir «sin repetidos»: cuenta y suma quitando las copias de un elemento que está en dos modelos
 //   catálogo    «qué parámetros tienen las columnas», «qué valores toma la marca»
 //   seguir      «¿y en el segundo nivel?», «aíslalas»: sobre la pregunta anterior (continuar)
 //   dos órdenes «aísla las columnas del piso 4 y píntalas de rojo»: la segunda sobre el resultado de la primera
@@ -26,7 +27,7 @@ import {
     GRUPOS_DE_CATEGORIAS, GRUPOS_DE_DISCIPLINAS, ORDENES, CANTIDAD, MEDIDAS, PALABRAS_DE_AGRUPAR, GRUPOS_DE_AGRUPAR,
     REVISIONES, PALABRAS_DE_VACIO, NO_CALCULO, RELLENO, UNIDADES_DE_LONGITUD, GENERICAS_DE_DATO, COLUMNAS_COMUNES,
     ESTANDAR, NEGACIONES, PUENTE_DE_NEGACION, COMPARADORES, UNIDADES_DE_COMPARAR, ORDEN, PORCENTAJE, DONDE, CATALOGO,
-    VERBOS_CON_PRONOMBRE, DEMOSTRATIVOS, COLORES,
+    VERBOS_CON_PRONOMBRE, DEMOSTRATIVOS, COLORES, SIN_REPETIDOS,
 } from './sinonimos.js';
 import { numeroDe, partesDeNivel, indiceDeNiveles, resolverNivel } from './niveles.js';
 
@@ -222,7 +223,7 @@ export function entender(frase, v = crearVocabulario(), { ignorar = [], sinCorte
     const r = {
         frase: normalizar(frase), accion: null, tambien: [], medida: null, filtros: [], grupos: [], contarGrupos: false,
         revision: null, ausentes: [], noPuedo: [], dudas: [], ignoradas: [], orden: null, porcentaje: null, catalogo: null,
-        color: null, seguimiento: null, donde: false,
+        color: null, seguimiento: null, donde: false, sinRepetidos: false,
     };
     const verbos = [];
 
@@ -342,6 +343,8 @@ export function entender(frase, v = crearVocabulario(), { ignorar = [], sinCorte
         break;
     }
     for (const f of porLargo(DONDE)) { const h = buscar(f, 0, true); if (h) { marcar(...h, 'donde'); r.donde = true; break; } }
+    // 2.7 · «sin repetidos»: quitar las copias de un elemento que está en dos modelos. Antes de las revisiones.
+    for (const f of porLargo(SIN_REPETIDOS)) { const h = buscar(f, 0, true); if (h) { marcar(...h, 'sinRepetidos'); r.sinRepetidos = true; break; } }
 
     // 3 · Revisiones.
     for (const [tipo, frases] of REVISIONES) {
@@ -743,6 +746,7 @@ export function continuar(previo, actual, { enLaMismaFrase = false } = {}) {
     if (actual.grupos.length) { r.grupos = copia(actual.grupos); r.contarGrupos = actual.contarGrupos; }
     if (actual.orden) r.orden = copia(actual.orden);
     if (actual.porcentaje) r.porcentaje = true;
+    if (actual.sinRepetidos) r.sinRepetidos = true;
     if (actual.catalogo) r.catalogo = copia(actual.catalogo);
     r.color = actual.color ? copia(actual.color) : null;
     r.donde = actual.donde;

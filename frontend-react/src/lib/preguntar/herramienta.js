@@ -135,7 +135,7 @@ const descripcion = [
     `FICHA v1. accion: ${ACCIONES.join(' | ')}. ver: aislar | ocultar. pintar: { color } | { porGrupo: true }.`,
     `filtros (todos a la vez; cada uno admite negado y, con porcentaje, enTotal): ${Object.entries(CAMPOS_DE_FILTRO).map(([t, c]) => `${t}{${c.join(',')}}`).join(' ')}.`,
     `medida: { medida: volumen|area|longitud|peso } | { columna }. agrupar: ${GRUPOS.join(' | ')} | { columna }. contarGrupos: bool.`,
-    'ordenar: { dir: desc|asc, objetivo: grupos|elementos, limite? }. porcentaje: bool.',
+    'ordenar: { dir: desc|asc, objetivo: grupos|elementos, limite? }. porcentaje: bool. sinRepetidos: bool (cuenta y suma cada elemento de Revit una vez aunque est� en dos modelos).',
     `revision: { tipo: ${REVISIONES.join(' | ')} } («vacio» lleva columna; «estandar» admite cumplen: true).`,
     `columna: una clave «Grupo::Nombre» del frente, un nombre común o una virtual (${VIRTUALES.join(', ')}). Colores: ${COLORES.map(c => c[0]).join(', ')} o #RRGGBB.`,
     'Si un paso no vale, se dice por qué y no hay cifra: corrige la ficha, no inventes el número.',
