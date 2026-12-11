@@ -8,6 +8,11 @@ Rutas (solo el perfil del visor; con sesión, ver politica.py):
   POST /api/preguntar/frente {project, accion: 'restaurar', tipo, version}     solo el administrador de la obra
   POST /api/preguntar/no-entendida {project, accion: 'anotar', clave, frase, dudas}   cualquiera con acceso a la obra
   POST /api/preguntar/no-entendida {project, accion: 'quitar', clave}                 solo el administrador de la obra
+  GET  /api/preguntar/claude?project=<frente>        ¿puede preguntar a Claude?; al administrador, gasto y últimas
+  POST /api/preguntar/claude {project, accion: 'empezar', frase, contexto}            solo el administrador de la obra
+  POST /api/preguntar/claude {project, accion: 'seguir', id, resultados, ms_fichas}   solo el administrador de la obra
+  POST /api/preguntar/claude {project, accion: 'ajustes', ajustes}                    solo el administrador de la obra
+       (Claude: docs/visor/92, migración 56, preguntar_claude.py)
 
 La obra se comprueba con `guardia_de_obra` en todas (el frente es el `scope_id` del inventario, como los conjuntos de
 modelos de la 54). Sin la migración 55: GET responde `servidor: false` y escribir, 503 MIGRATION_MISSING.
@@ -16,6 +21,7 @@ import traceback
 
 from flask import Blueprint, g, jsonify, request
 
+import preguntar_claude as pc
 import preguntar_del_frente as pf
 from db import get_db_connection
 from perimetro_de_obra import guardia_de_obra
@@ -120,3 +126,49 @@ def preguntar_no_entendida():
     except Exception:
         traceback.print_exc()
         return _error('No se pudo anotar o quitar la frase.', 500, 'ERROR')
+
+
+@preguntar_bp.route('/api/preguntar/claude', methods=['GET', 'POST'])
+def preguntar_con_claude():
+    """Preguntar con Claude (docs/visor/92). Las fichas las ejecuta el navegador; aquí la clave, los topes y el registro."""
+    frente, datos, negativa = _frente_y_datos()
+    if negativa:
+        return negativa
+    negativa = guardia_de_obra(frente, 'preguntar a Claude sobre los modelos del frente')
+    if negativa:
+        return negativa
+    es_admin = _es_admin(frente)
+    try:
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            migrada = pc.tablas_existen(cur)
+            almacen = pc.AlmacenSQL(cur, conn)
+            if request.method == 'GET':
+                return jsonify({'success': True, **pc.estado(almacen, frente, es_admin, migrada=migrada)}), 200
+            if not es_admin:
+                return _error('Por ahora Claude solo lo usa el administrador de la obra.', 403, 'SOLO_ADMIN')
+            if not migrada:
+                return _error('Claude está apagado: falta la migración 56 en la base.', 503, 'MIGRATION_MISSING')
+            accion = datos.get('accion')
+            if accion == 'ajustes':
+                almacen.guardar_ajustes(frente, pc.validar_ajustes(datos.get('ajustes')), _usuario_id())
+                conn.commit()
+                return jsonify({'success': True, **pc.estado(almacen, frente, True, migrada=True)}), 200
+            if accion not in ('empezar', 'seguir'):
+                return _error('Acción no válida.', 400, 'ACCION_INVALIDA')
+            apagado = pc.motivo_de_apagado()
+            if apagado:
+                return _error(apagado, 409, 'APAGADO')
+            cliente = pc.crear_cliente()
+            if accion == 'empezar':
+                r = pc.empezar(almacen, frente, _usuario_id(), datos.get('frase'), datos.get('contexto'), cliente)
+            else:
+                r = pc.seguir(almacen, frente, _usuario_id(), datos.get('id'), datos.get('resultados'),
+                              datos.get('ms_fichas'), cliente)
+            conn.commit()
+            return jsonify({'success': True, **r}), 200
+    except pc.Negativa as e:
+        return _error(e.mensaje, e.estado, e.codigo)
+    except Exception:
+        traceback.print_exc()
+        return _error('No se pudo preguntar a Claude.', 500, 'ERROR')
