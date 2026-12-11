@@ -17,7 +17,7 @@
 // devuelve null y quien llama usa la lectura del frente entero de siempre.
 import { crearNormalizador } from './inventoryNormalizers.js';
 import { leerInventarioPorFilas } from './inventarioPorFilas.js';
-import { catalogoDelModelo, clavesAPedir, lotesDeClavesCrudas, escribirColumnas, leerLineas } from './columnasADemanda.js';
+import { catalogoDelModelo, clavesAPedir, lotesDeClavesCrudas, escribirColumnas, leerLineas, MAX_CLAVES_POR_PETICION } from './columnasADemanda.js';
 import { markInventoryRevision, declararClavesEscritasEnSitio } from './inventoryIdentity.js';
 
 export const CACHE_DE_PIEZAS = 'alephia-inventario-piezas-v1';
@@ -302,6 +302,15 @@ async function pedirColumnas(e, filas, claves, { soloFilas = null, alAvanzar = n
         .filter(t => t.pedir.length && (!soloFilas || filas.slice(t.b.desde, t.b.hasta).some(soloFilas)));
     let siguiente = 0, hechos = 0, fallo = null;
     alAvanzar?.(0, trabajos.length);
+    // Primero, todo el frente en UNA petición (docs/visor/90). `null`: el servidor aún no lo sabe hacer → por modelo.
+    const delFrente = trabajos.length && e.sinColumnasDelFrente !== true ? await columnasDelFrente(e, filas, trabajos, senal) : null;
+    if (delFrente) {
+        tocadas += delFrente.tocadas;
+        for (const k of delFrente.escritas) escritas.add(k);
+        fallo = delFrente.fallo;
+        alAvanzar?.(trabajos.length - delFrente.faltan, trabajos.length);
+        siguiente = trabajos.length;              // no queda nada para el camino por modelo
+    }
     const obrero = async () => {
         while (!fallo && siguiente < trabajos.length) {
             const t = trabajos[siguiente++];
@@ -326,7 +335,7 @@ async function pedirColumnas(e, filas, claves, { soloFilas = null, alAvanzar = n
         tocadas += escribirColumnas(filas.slice(b.desde, b.hasta), b.catalogo, pedir, respuestas, b.cargadas);
         for (const k of pedir) { const c = b.catalogo.get(k); escritas.add(c.clave); escritas.add(c.nombre); }
     };
-    await Promise.all(Array.from({ length: Math.min(MODELOS_A_LA_VEZ, trabajos.length) }, obrero));
+    if (!delFrente) await Promise.all(Array.from({ length: Math.min(MODELOS_A_LA_VEZ, trabajos.length) }, obrero));
     if (escritas.size) {
         declararClavesEscritasEnSitio([...escritas]);   // el índice de Filtros las mira en las filas, no en su memoria
         markInventoryRevision();
@@ -335,6 +344,63 @@ async function pedirColumnas(e, filas, claves, { soloFilas = null, alAvanzar = n
     }
     if (fallo) throw fallo;
     return tocadas;
+}
+
+// COLUMNAS DEL FRENTE EN UNA PETICIÓN (10-dic-2026, docs/visor/90). Medido en el hospital: pedir una columna nueva
+// modelo a modelo costaba 37,7 s en frío y 14 s aunque el servidor ya la tuviera (60 idas y vueltas, 6 a la vez).
+// `GET /api/inventory?model_urn=&modelos=1&columnas=[…]` devuelve las de todos los modelos juntas: una cabecera
+// {modelos:[{linaje, huella, lineas}], faltan:[{linaje, nombre, motivo}]} y, seguidas, las líneas de `vista=columnas`
+// de cada modelo. Un servidor que no lo sabe hacer ignora `columnas` y responde la lista de modelos en JSON: se
+// reconoce por el tipo (no por una cabecera propia: entre dominios el navegador no deja leerla) y se vuelve al camino
+// por modelo. Lo que el servidor no pudo servir NO se escribe y vuelve como fallo con el nombre del modelo.
+const LARGO_MAX_DE_URL = 6000;
+async function columnasDelFrente(e, filas, trabajos, senal) {
+    const crudasDe = new Map(trabajos.map(t => [t.b.pieza.linaje, new Set(lotesDeClavesCrudas(t.b.catalogo, t.pedir, Infinity).flat())]));
+    const crudas = [...new Set([...crudasDe.values()].flatMap(c => [...c]))];
+    const todos = trabajos.length === e.bloques.length;
+    const respuestas = new Map(trabajos.map(t => [t.b.pieza.linaje, []]));
+    const faltan = new Map();                     // linaje -> motivo
+    for (let i = 0; i < crudas.length; i += MAX_CLAVES_POR_PETICION) {
+        if (senal?.aborted) throw senal.reason || new Error('Lectura cortada.');
+        const lote = crudas.slice(i, i + MAX_CLAVES_POR_PETICION);
+        let url = `${e.base}/api/inventory?model_urn=${enc(trabajos[0].b.pieza.scope_id)}&modelos=1&columnas=${enc(JSON.stringify(lote))}`;
+        const solo = `&linajes=${enc(JSON.stringify(trabajos.map(t => t.b.pieza.linaje)))}`;
+        if (!todos && url.length + solo.length <= LARGO_MAX_DE_URL) url += solo;
+        const r = await e.pedir(url, senal ? { cache: 'no-store', signal: senal } : { cache: 'no-store', timeoutMs: 120000 });
+        if (!/gzip/i.test(r.headers?.get?.('Content-Type') || '')) {
+            if (r.ok) e.sinColumnasDelFrente = true;   // servidor anterior: no volver a intentarlo en esta sesión
+            return null;
+        }
+        if (!r.ok) throw new Error(`No se pudo cargar una columna del frente (HTTP ${r.status}).`);
+        const lineas = await leerLineas(r);
+        const cabecera = lineas[0] || {};
+        let j = 1;
+        const vinieron = new Set();
+        for (const m of cabecera.modelos || []) {
+            const propias = lineas.slice(j, j + m.lineas);
+            j += m.lineas;
+            const t = trabajos.find(x => x.b.pieza.linaje === m.linaje);
+            if (!t) continue;                           // no se pidió este modelo (sin `linajes` vienen todos)
+            if (m.huella !== t.b.pieza.huella) throw new PiezaCaducada(t.b.pieza.nombre || t.b.pieza.linaje);
+            respuestas.get(m.linaje).push(propias);
+            vinieron.add(m.linaje);
+        }
+        for (const f of cabecera.faltan || []) if (respuestas.has(f.linaje)) faltan.set(f.linaje, f.motivo || 'sin respuesta');
+        // Un modelo que tiene alguna de estas columnas y no vino ni está en `faltan`: tampoco se da por leído.
+        for (const [linaje, suyas] of crudasDe) {
+            if (!vinieron.has(linaje) && !faltan.has(linaje) && lote.some(k => suyas.has(k))) faltan.set(linaje, 'no vino en la respuesta');
+        }
+    }
+    let tocadas = 0;
+    const escritas = new Set();
+    for (const t of trabajos) {
+        if (faltan.has(t.b.pieza.linaje)) continue;
+        tocadas += escribirColumnas(filas.slice(t.b.desde, t.b.hasta), t.b.catalogo, t.pedir, respuestas.get(t.b.pieza.linaje), t.b.cargadas);
+        for (const k of t.pedir) { const c = t.b.catalogo.get(k); escritas.add(c.clave); escritas.add(c.nombre); }
+    }
+    const lista = [...faltan].map(([l, motivo]) => `${trabajos.find(t => t.b.pieza.linaje === l).b.pieza.nombre || l} (${motivo})`);
+    const fallo = lista.length ? new Error(`El servidor no terminó ${lista.length === 1 ? 'un modelo' : `${lista.length} modelos`}: ${lista.join(', ')}.`) : null;
+    return { tocadas, escritas, fallo, faltan: faltan.size };
 }
 
 /** Al cerrar sesión: el inventario guardado en este navegador se borra (un PC compartido no debe conservarlo). */

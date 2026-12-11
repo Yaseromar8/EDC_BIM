@@ -413,6 +413,8 @@ def read_inventory_request(*, forced_scope=None):
     if request.args.get("linaje") is not None or request.args.get("huella") is not None:
         return inventory_piece_request(forced_scope=forced_scope)
     if request.args.get("modelos") is not None:
+        if request.args.get("columnas") is not None:      # columnas de todo el frente (docs/visor/90)
+            return inventory_columns_request(forced_scope=forced_scope)
         return inventory_models_request(forced_scope=forced_scope)
     try:
         include_props = request.args.get("include_props", "true").lower() == "true"
@@ -799,9 +801,11 @@ def _almacen_guardar(nombre, datos):
         return False
 
 
-def _construir_base_y_catalogo(scope, linaje, activa):
+def _construir_base_y_catalogo(scope, linaje, activa, columnas=None):
     """(base, catálogo) en UNA lectura: el catálogo mira cada fila completa (con la capa plata) y la base la escribe
-    estrecha. Los mismos bytes que `_construir_vista(…, 'base')` y `_construir_vista(…, 'catalogo')` por separado."""
+    estrecha. Los mismos bytes que `_construir_vista(…, 'base')` y `_construir_vista(…, 'catalogo')` por separado.
+    `columnas` (columnas_preparadas.Escritor), si se da, recibe también cada fila: todas las columnas en la misma
+    lectura (docs/visor/90)."""
     import inventario_columnas as ic
     version, del_linaje = source_identity(activa)
     if (version, del_linaje) != (activa, linaje):
@@ -810,6 +814,8 @@ def _construir_base_y_catalogo(scope, linaje, activa):
 
     def estrechar_contando(row):
         catalogo.anadir(row)
+        if columnas is not None:
+            columnas.anadir(row)
         return ic.estrechar(row)
     base = _gzip_de_filas(lambda repo: repo.iter_inventory(scope, allowed_scopes=[scope], source_urn=activa),
                           transformar=estrechar_contando)
@@ -827,30 +833,283 @@ def _servir_vista(scope, linaje, pieza, vista, claves, etiqueta):
         return guardado, "almacen"
     if vista in ("base", "catalogo"):
         base, catalogo = _construir_base_y_catalogo(scope, linaje, activa)
-        for nombre_vista, cuerpo in (("base", base), ("catalogo", catalogo)):
-            otra = _etiqueta_de_vista(huella, nombre_vista)
-            _cache_put(("pieza", scope, linaje, otra), huella, cuerpo)
-            _almacen_guardar(_nombre_guardado(scope, linaje, otra), cuerpo)
+        _guardar_base_y_catalogo(scope, linaje, huella, base, catalogo)
         return (base if vista == "base" else catalogo), "miss"
     cuerpo = _construir_vista(scope, linaje, activa, vista, claves)
     _almacen_guardar(_nombre_guardado(scope, linaje, etiqueta), cuerpo)
     return cuerpo, "miss"
 
 
+def _guardar_base_y_catalogo(scope, linaje, huella, base, catalogo):
+    for nombre_vista, cuerpo in (("base", base), ("catalogo", catalogo)):
+        otra = _etiqueta_de_vista(huella, nombre_vista)
+        _cache_put(("pieza", scope, linaje, otra), huella, cuerpo)
+        _almacen_guardar(_nombre_guardado(scope, linaje, otra), cuerpo)
+
+
 def preparar_vistas(scope, linaje):
-    """Deja preparadas y guardadas la base y el catálogo de la versión vigente de un modelo. Para llamarla al terminar
-    una extracción (routes/inventory.py). True si construyó; False si ya estaban, no hay pieza o no hay GCS."""
+    """Deja preparadas y guardadas la base, el catálogo y cada columna (docs/visor/90) de la versión vigente de un
+    modelo. Para llamarla al terminar una extracción (routes/inventory.py). True si construyó algo; False si ya
+    estaba todo, no hay pieza o no hay GCS. Si falta todo, es UNA lectura de la base."""
     if _bucket_de_vistas() is None:
         return False
     with get_db_connection() as conn:
         pieza = next((p for p in _piezas(conn, scope) if p["linaje"] == linaje), None)
     if pieza is None:
         return False
-    etiquetas = [_etiqueta_de_vista(pieza["huella"], v) for v in ("base", "catalogo")]
-    if all(_almacen_leer(_nombre_guardado(scope, linaje, e)) is not None for e in etiquetas):
+    huella = pieza["huella"]
+    etiquetas = [_etiqueta_de_vista(huella, v) for v in ("base", "catalogo")]
+    faltan_vistas = not all(_almacen_leer(_nombre_guardado(scope, linaje, e)) is not None for e in etiquetas)
+    faltan_columnas = not _columnas_listas(scope, linaje, huella)
+    if not faltan_vistas and not faltan_columnas:
         return False
-    _servir_vista(scope, linaje, pieza, "base", None, etiquetas[0])
+    if faltan_vistas and faltan_columnas:
+        import columnas_preparadas as cp
+        escritor = cp.Escritor()
+        base, catalogo = _construir_base_y_catalogo(scope, linaje, pieza["source_urn"], columnas=escritor)
+        _guardar_base_y_catalogo(scope, linaje, huella, base, catalogo)
+        _subir_columnas(scope, linaje, huella, escritor.resultado(), en_segundo_plano=False)
+    elif faltan_vistas:
+        _servir_vista(scope, linaje, pieza, "base", None, etiquetas[0])
+    else:
+        _preparar_columnas(scope, linaje, pieza, en_segundo_plano=False)
     return True
+
+
+# ── COLUMNAS DEL FRENTE EN UNA PETICIÓN (10-dic-2026, docs/visor/90, columnas_preparadas.py) ───────────────────────
+# Medido con el hospital (61 modelos): una columna nueva = 60 peticiones `vista=columnas`, 37,7 s en frío (cada una
+# leía su modelo entero de la base) y 14 s aunque el servidor ya la tuviera (idas y vueltas, 6 a la vez). Ahora:
+#   GET /api/inventory?model_urn=<frente>&modelos=1&columnas=["G::N",…][&linajes=[…]]
+# devuelve en UNA respuesta las líneas de `vista=columnas` de cada modelo que tiene alguna de esas columnas, sacadas de
+# ficheros preparados por columna (GCS). Mismas guardias que la pieza (frente único, alcance, lectura parcial, versión
+# vigente). Lo que no se pudo servir va en la cabecera, `faltan`, con su motivo: el visor dice qué modelo falta y no
+# da la cifra como completa. Por la MISMA ruta (como `modelos=1` y las piezas): un servidor sin esto ignora `columnas`
+# y devuelve la lista de modelos, barata; el visor lo reconoce y vuelve a pedir por modelo.
+_TOPE_COLUMNAS_S = float(os.getenv("INVENTORY_COLUMNAS_TOPE_S", "35"))   # el visor corta a los 45 s sin avance
+_MAX_LINAJES = 500
+_obreros_columnas = None
+_obreros_subida = None
+_obreros_lock = threading.Lock()
+_construir_columnas_a_la_vez = threading.BoundedSemaphore(2)   # cada una lee un modelo entero: 1 CPU, 2 GB
+_recien = {}          # (scope, linaje, huella) -> {clave: gzip}: lo construido mientras se sube a GCS
+_recien_lock = threading.Lock()
+_SUBIR_EN_SEGUNDO_PLANO = True   # las pruebas lo apagan para ver el resultado sin esperar hilos
+
+
+def _obreros():
+    global _obreros_columnas, _obreros_subida
+    with _obreros_lock:
+        if _obreros_columnas is None:
+            from concurrent.futures import ThreadPoolExecutor
+            _obreros_columnas = ThreadPoolExecutor(max_workers=8, thread_name_prefix="inventario-columnas")
+            _obreros_subida = ThreadPoolExecutor(max_workers=4, thread_name_prefix="inventario-columnas-gcs")
+    return _obreros_columnas, _obreros_subida
+
+
+def _columnas_listas(scope, linaje, huella):
+    """True si TODAS las columnas de esa versión están preparadas (en memoria recién construidas, o su marca en GCS)."""
+    import columnas_preparadas as cp
+    with _recien_lock:
+        if (scope, linaje, huella) in _recien:
+            return True
+    if _cache_get(("columnas-listas", scope, linaje), huella) is not None:
+        return True
+    if _almacen_leer(_nombre_guardado(scope, linaje, cp.etiqueta_de_listas(huella))) is not None:
+        _cache_put(("columnas-listas", scope, linaje), huella, b"1")
+        return True
+    return False
+
+
+def _leer_columna(scope, linaje, huella, clave):
+    """El gzip de una columna preparada, o None. Memoria del proceso, luego lo recién construido, luego GCS."""
+    import columnas_preparadas as cp
+    ranura = ("columna", scope, linaje, clave)
+    cuerpo = _cache_get(ranura, huella)
+    if cuerpo is not None:
+        return cuerpo
+    with _recien_lock:
+        cuerpo = (_recien.get((scope, linaje, huella)) or {}).get(clave)
+    if cuerpo is None:
+        cuerpo = _almacen_leer(_nombre_guardado(scope, linaje, cp.etiqueta_de_columna(huella, clave)))
+    if cuerpo is not None:
+        _cache_put(ranura, huella, cuerpo)
+    return cuerpo
+
+
+def _subir_columnas(scope, linaje, huella, columnas, en_segundo_plano=True):
+    """Guarda cada columna en GCS y, si TODAS se guardaron, la marca de «listas». Mientras sube, se sirven de memoria."""
+    import columnas_preparadas as cp
+    clave_m = (scope, linaje, huella)
+    with _recien_lock:
+        _recien[clave_m] = columnas
+
+    def subir():
+        try:
+            bien = all(_almacen_guardar(_nombre_guardado(scope, linaje, cp.etiqueta_de_columna(huella, k)), cuerpo)
+                       for k, cuerpo in columnas.items())
+            if bien and _almacen_guardar(_nombre_guardado(scope, linaje, cp.etiqueta_de_listas(huella)),
+                                         json.dumps(sorted(columnas), ensure_ascii=False).encode("utf-8")):
+                _cache_put(("columnas-listas", scope, linaje), huella, b"1")
+            else:
+                print("[inventario] columnas de %s no guardadas enteras: se prepararán de nuevo" % linaje[-12:])
+        except Exception as exc:
+            print("[inventario] columnas no guardadas (%s): %s" % (linaje[-12:], str(exc)[:120]))
+        finally:
+            with _recien_lock:
+                if _recien.get(clave_m) is columnas:
+                    del _recien[clave_m]
+
+    if en_segundo_plano and _SUBIR_EN_SEGUNDO_PLANO:
+        _obreros()[1].submit(subir)
+    else:
+        subir()
+
+
+def _construir_columnas(scope, linaje, activa):
+    """Todas las columnas de un modelo en UNA lectura de sus filas servidas (con la capa plata, como `vista=columnas`)."""
+    import columnas_preparadas as cp
+    version, del_linaje = source_identity(activa)
+    if (version, del_linaje) != (activa, linaje):
+        raise IdentityError("INVENTORY_PER_MODEL_UNAVAILABLE")
+    escritor = cp.Escritor()
+    with get_db_connection() as conn:
+        for row in _filas_servidas(InventoryIdentityRepository(conn), scope, activa):
+            escritor.anadir(row)
+    return escritor.resultado()
+
+
+def _preparar_columnas(scope, linaje, pieza, en_segundo_plano=True, forzar=False):
+    """Prepara todas las columnas de la versión vigente de un modelo, una sola vez aunque la pidan varios a la vez.
+    Devuelve {clave: gzip} si las construyó esta llamada; None si ya estaban (léanse con `_leer_columna`)."""
+    huella = pieza["huella"]
+    with _cache_lock:
+        cerrojo = _construcciones.setdefault(("columnas", scope, linaje), threading.Lock())
+    with cerrojo:
+        if not forzar and _columnas_listas(scope, linaje, huella):
+            return None
+        with _construir_columnas_a_la_vez:
+            columnas = _construir_columnas(scope, linaje, pieza["source_urn"])
+        _subir_columnas(scope, linaje, huella, columnas, en_segundo_plano=en_segundo_plano)
+        return columnas
+
+
+def _vista_en_cache(scope, linaje, pieza, vista, claves=None):
+    """Una vista de pieza con la memoria del proceso, como `inventory_piece_request` (una sola construcción a la vez)."""
+    huella = pieza["huella"]
+    etiqueta = _etiqueta_de_vista(huella, vista, claves)
+    ranura = ("pieza", scope, linaje, etiqueta)
+    cuerpo = _cache_get(ranura, huella)
+    if cuerpo is None:
+        with _cache_lock:
+            cerrojo = _construcciones.setdefault(ranura, threading.Lock())
+        with cerrojo:
+            cuerpo = _cache_get(ranura, huella)
+            if cuerpo is None:
+                cuerpo, _origen = _servir_vista(scope, linaje, pieza, vista, claves, etiqueta)
+                _cache_put(ranura, huella, cuerpo)
+    return cuerpo
+
+
+def _columnas_de_pieza(scope, pieza, claves):
+    """Las líneas de `vista=columnas` de un modelo para las `claves` que su catálogo tiene, o None si no tiene
+    ninguna. Con GCS, de las columnas preparadas (se preparan la primera vez); sin GCS, como antes."""
+    import columnas_preparadas as cp
+    linaje, huella = pieza["linaje"], pieza["huella"]
+    catalogo = json.loads(gzip.decompress(_vista_en_cache(scope, linaje, pieza, "catalogo")))
+    tiene = {c.get("clave") for c in catalogo.get("columnas") or ()}
+    presentes = [k for k in claves if k in tiene]
+    if not presentes:
+        return None
+    if _bucket_de_vistas() is None:
+        return gzip.decompress(_vista_en_cache(scope, linaje, pieza, "columnas", presentes)).splitlines()
+
+    def leer_todas():
+        if not _columnas_listas(scope, linaje, huella):
+            return None
+        leidas = {}
+        for k in presentes:
+            cuerpo = _leer_columna(scope, linaje, huella, k)
+            if cuerpo is None:
+                return None                     # marca sin fichero: se rehace (nunca una columna a medias)
+            leidas[k] = cuerpo
+        return leidas
+
+    columnas = leer_todas()
+    if columnas is None:
+        construidas = _preparar_columnas(scope, linaje, pieza, forzar=_columnas_listas(scope, linaje, huella))
+        columnas = leer_todas() if construidas is None else construidas
+        if columnas is None:
+            raise RuntimeError("columnas preparadas sin leer")
+    return cp.juntar(presentes, columnas)
+
+
+def _leer_linajes(texto):
+    if texto is None:
+        return None
+    linajes = json.loads(texto)
+    if (not isinstance(linajes, list) or not linajes or len(linajes) > _MAX_LINAJES
+            or not all(isinstance(x, str) and 0 < len(x) <= 200 for x in linajes)):
+        raise ValueError("linajes")
+    return set(linajes)
+
+
+def inventory_columns_request(*, forced_scope=None):
+    from concurrent.futures import wait
+    import inventario_columnas as ic
+    try:
+        try:
+            claves = ic.leer_claves(request.args.get("columnas"))
+            linajes = _leer_linajes(request.args.get("linajes"))
+        except ValueError:
+            raise IdentityError("INVALID_PIECE")
+        with get_db_connection() as conn:
+            scopes = _read_scopes(conn, forced_scope)
+            if len(scopes) != 1:
+                raise IdentityError("INVALID_PIECE")            # de UN frente, como la pieza
+            scope = scopes[0]
+            if scope == "__cmp__":
+                raise IdentityError("INVENTORY_PER_MODEL_UNAVAILABLE")
+            parcial = _lectura(conn, scopes)
+            excluir = (parcial["excluir"].get(scope) or ()) if parcial else ()
+            piezas = [p for p in _piezas(conn, scope, excluir) if linajes is None or p["linaje"] in linajes]
+        # La conexión vuelve al pool antes de esperar. Cada modelo, en un hilo; los que no acaben a tiempo siguen
+        # preparándose y se dicen en `faltan`: al reintentar ya están.
+        obreros = _obreros()[0]
+        futuros = [(p, obreros.submit(_columnas_de_pieza, scope, p, claves)) for p in piezas]
+        _, sin_acabar = wait([f for _, f in futuros], timeout=_TOPE_COLUMNAS_S)
+        modelos, faltan, lineas = [], [], []
+        for p, futuro in futuros:
+            falta = {"linaje": p["linaje"], "nombre": str(p.get("nombre") or p["linaje"])}
+            if futuro in sin_acabar:
+                faltan.append({**falta, "motivo": "sin terminar en %d s; se sigue preparando" % _TOPE_COLUMNAS_S})
+                continue
+            try:
+                propias = futuro.result()
+            except Exception as exc:
+                print("[inventario] columnas de %s no servidas: %s" % (p["linaje"][-12:], str(exc)[:160]))
+                faltan.append({**falta, "motivo": "no se pudo leer"})
+                continue
+            if propias is None:
+                continue                                    # el modelo no tiene ninguna de esas columnas
+            modelos.append({"linaje": p["linaje"], "huella": p["huella"], "lineas": len(propias)})
+            lineas.extend(propias)
+        cabecera = {"version": 1, "claves": claves, "modelos": modelos, "faltan": faltan}
+        if parcial:
+            cabecera["pendientes"] = [str(m) for m in parcial["modelos"]][:50]
+        salida = io.BytesIO()
+        with gzip.GzipFile(fileobj=salida, mode="wb", compresslevel=_GZIP_NIVEL, mtime=0) as comprimido:
+            comprimido.write(json.dumps(cabecera, ensure_ascii=False).encode("utf-8"))
+            for linea in lineas:
+                comprimido.write(b"\n" + linea)
+        response = Response(salida.getvalue(), content_type="application/gzip")
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Inventory-Columnas"] = "1"
+        response.headers["X-Inventory-Identity"] = IDENTITY_FORMAT
+        return response
+    except IdentityError as exc:
+        return identity_error_response(exc)
+    except Exception as exc:
+        return _unavailable(exc)
 
 
 def inventory_piece_request(*, forced_scope=None):

@@ -226,7 +226,12 @@ def test_la_etiqueta_y_el_nombre_guardado_llevan_huella_y_version(rutas):
 
 
 def test_al_terminar_la_extraccion_se_preparan_una_vez(rutas, almacen):
-    assert ih.preparar_vistas(FRENTE, LA) is True and len(almacen) == 2
+    assert ih.preparar_vistas(FRENTE, LA) is True
+    # base y catálogo, y desde el 10-dic-2026 también cada columna y su marca (docs/visor/90, test_columnas_preparadas)
+    guardadas = sorted(n.rsplit('/', 1)[-1].split('.', 1)[1] for n in almacen)
+    assert [n for n in guardadas if not n.startswith('col.')] == [
+        'base.v%d.gz' % ic.VERSION_COLUMNAS, 'catalogo.v%d.gz' % ic.VERSION_COLUMNAS, 'columnas.v1.gz']
+    assert sum(n.startswith('col.') for n in guardadas) == 2   # Elemento::Categoría y Elemento::Marca
     assert ih.preparar_vistas(FRENTE, LA) is False             # ya estaban
     assert ih.preparar_vistas(FRENTE, 'urn:adsk.wipprod:dm.lineage:NOESTA') is False
 

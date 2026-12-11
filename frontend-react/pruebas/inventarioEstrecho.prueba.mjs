@@ -48,6 +48,21 @@ function catalogo(filas) {
     }
     return { version: 1, columnas: [...c.values()].sort((a, b) => a.clave < b.clave ? -1 : 1) };
 }
+// La respuesta de `modelos=1&columnas=` (backend/inventory_http.py): cabecera y, por modelo con alguna de esas columnas,
+// sus líneas de `vista=columnas` con solo las que tiene. `op.faltan`: linajes que el servidor no terminó; `op.huella`.
+function columnasDelFrente(claves, op = {}) {
+    const modelos = [], faltan = [], lineas = [];
+    for (const l of [LA, LB]) {
+        if (op.faltan?.includes(l)) { faltan.push({ linaje: l, nombre: l === LA ? 'AR.rvt' : 'PL.rvt', motivo: 'sin terminar en 35 s' }); continue; }
+        const tiene = new Set(catalogo(FILAS[l]).columnas.map(c => c.clave));
+        const presentes = claves.filter(k => tiene.has(k));
+        if (!presentes.length) continue;
+        const propias = columnas(FILAS[l], presentes).trim().split('\n');
+        modelos.push({ linaje: l, huella: op.huella?.[l] ?? 'h' + l.slice(-1), lineas: propias.length });
+        lineas.push(...propias);
+    }
+    return [JSON.stringify({ version: 1, claves, modelos, faltan }), ...lineas].join('\n');
+}
 function columnas(filas, claves) {
     const lineas = [JSON.stringify({ claves })];
     for (const f of filas) {
@@ -65,6 +80,9 @@ function servidor() {
         // `colgar(url)`: ese pedido no contesta nunca, hasta que se corte su señal (lectura cortada).
         if (s.colgar?.(url)) return new Promise((_, no) => op.signal?.addEventListener('abort', () => no(op.signal.reason)));
         const u = new URL(url);
+        // `s.frente`: el servidor sabe dar las columnas de todo el frente en una petición (docs/visor/90).
+        if (s.frente && u.searchParams.has('modelos') && u.searchParams.has('columnas'))
+            return new Response(gz(columnasDelFrente(JSON.parse(u.searchParams.get('columnas')), s.frente)), { headers: { 'Content-Type': 'application/gzip' } });
         if (u.searchParams.has('modelos'))
             return Response.json({ modelos: [LA, LB].map(l => ({ scope_id: FRENTE, linaje: l, nombre: l === LA ? 'AR.rvt' : 'PL.rvt', huella: 'h' + l.slice(-1) })) });
         const filas = FILAS[u.searchParams.get('linaje')];
@@ -264,6 +282,47 @@ caso('sin inventario estrecho no hace nada', (await asegurarColumnas(completo.ma
         && b.f.host.__filterResult.matches.length === 5);
     b.runtime.dispose();
     caso('al desmontar no queda nada «cargando»', JSON.stringify(b.f.host.__columnasPendientes) === '[]');
+}
+
+// ── Columnas del frente en UNA petición (10-dic-2026, docs/visor/90) ─────────────────────────────────────────────
+{
+    const claves = ['Datos::Marca', 'Tubería::Diámetro', 'Otros::Comentarios'];
+    const viejo = servidor();
+    const rv = await cargar(viejo, { estrecho: true });
+    await asegurarColumnas(rv.mappedData, claves);
+    const nuevo = servidor();
+    nuevo.frente = {};
+    const rn = await cargar(nuevo, { estrecho: true });
+    const antes = nuevo.pedidas.length;
+    await asegurarColumnas(rn.mappedData, claves);
+    const pedidas = nuevo.pedidas.slice(antes);
+    caso('servidor nuevo: UNA petición para los dos modelos, ninguna por modelo',
+        pedidas.length === 1 && /modelos=1/.test(pedidas[0]) && !pedidas.some(u => /vista=columnas/.test(u)));
+    caso('...y las filas quedan igual que pidiendo modelo a modelo', igual(rn.mappedData, rv.mappedData));
+    caso('...igual que la carga completa en esas columnas', claves.every(k => rn.mappedData.every((f, i) => f[k] === completo.mappedData[i][k])));
+    caso('...y el nombre suelto también', rn.mappedData.every((f, i) => f['Marca'] === completo.mappedData[i]['Marca'] && f['Diámetro'] === completo.mappedData[i]['Diámetro']));
+    caso('servidor anterior: vuelve al camino por modelo', viejo.pedidas.some(u => /vista=columnas/.test(u)));
+
+    const corto = servidor();
+    corto.frente = { faltan: [LB] };
+    const rc = await cargar(corto, { estrecho: true });
+    let error = null;
+    try { await asegurarColumnas(rc.mappedData, ['Datos::Marca', 'Tubería::Diámetro']); } catch (e) { error = e; }
+    caso('el servidor no terminó un modelo: falla nombrándolo', /PL\.rvt/.test(error?.message || ''));
+    caso('...el otro sí queda escrito', rc.mappedData.filter(f => f.source_lineage === LA).every(f => 'Datos::Marca' in f));
+    caso('...y el que faltó no se da por leído', modelosQueFaltan(rc.mappedData, ['Tubería::Diámetro']).map(m => m.nombre).join() === 'PL.rvt');
+    corto.frente = {};
+    await asegurarColumnas(rc.mappedData, ['Datos::Marca', 'Tubería::Diámetro']);
+    caso('...al reintentar se lee el que faltaba', modelosQueFaltan(rc.mappedData, ['Tubería::Diámetro']).length === 0
+        && rc.mappedData.filter(f => f.source_lineage === LB).every(f => f['Tubería::Diámetro'] === completo.mappedData.find(g => g.external_id === f.external_id)['Tubería::Diámetro']));
+
+    const viejaHuella = servidor();
+    viejaHuella.frente = { huella: { [LA]: 'otra' } };
+    const rh = await cargar(viejaHuella, { estrecho: true });
+    let caducada = null;
+    try { await asegurarColumnas(rh.mappedData, ['Datos::Marca']); } catch (e) { caducada = e; }
+    caso('una huella que ya no es la del visor: PiezaCaducada, nada escrito', caducada?.name === 'PiezaCaducada'
+        && !rh.mappedData.some(f => 'Datos::Marca' in f));
 }
 
 console.log(`${ok}/${ok + mal}`);
