@@ -9,7 +9,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { crearVocabulario, entender, continuar } from '../lib/preguntar/entender.js';
 import { fichaDeIntento, validarFicha } from '../lib/preguntar/ficha.js';
 import { GRAMATICA, RELLENO } from '../lib/preguntar/sinonimos.js';
-import { columnasQuePide, contextoDelFrente, filtroBase, responder, responderSeleccion, valoresDelFrente } from '../lib/preguntar/responder.js';
+import { columnasQuePide, contextoDelFrente, descripcionDelIntento, filtroBase, responder, responderSeleccion, valoresDelFrente } from '../lib/preguntar/responder.js';
+import { leer, guardar, anotarNoEntendida, quitarNoEntendida, aprendidaDe, aprender, olvidar, cambiarFrase } from '../lib/preguntar/almacenDelFrente.js';
+import { leerDelEquipo, guardarEnEquipo, restaurarEnEquipo, anotarEnEquipo, quitarDelEquipo, frasesQuitadas, pendientesDeSubir } from '../lib/preguntar/servidorDelFrente.js';
+import { pedirPlanilla } from '../utils/planillaServidor';
+import PreguntarReferencias from './PreguntarReferencias.jsx';
 import { asegurarColumnas, columnasSinBajar, estrechoDelInventario, modelosQueFaltan } from '../lib/inventarioPorModelo.js';
 import { inventoryRowKey } from '../lib/inventoryIdentity.js';
 import { EVENTOS } from '../lib/aislamientoTemporal.js';
@@ -49,12 +53,8 @@ const IconoEnviar = () => (
 const urnSegura = u => String(u ?? '').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const nombreCorto = k => String(k).split('::').pop();
 
-// Sinónimos del frente («placas» → Walls), en este navegador y por frente. Compartirlos entre usuarios pediría guardarlos
-// en el servidor (migración): decisión del dueño (doc 86 §8).
-const claveSinonimos = frente => `alephia.preguntar.sinonimos.${frente || 'general'}`;
-function leerSinonimos(frente) {
-    try { return JSON.parse(localStorage.getItem(claveSinonimos(frente)) || '{}') || {}; } catch { return {}; }
-}
+// Sinónimos, estándar, frases no entendidas y aprendidas: por frente, en este navegador (lib/preguntar/almacenDelFrente.js).
+// Compartirlos entre usuarios pide guardarlos en el servidor (migración): decisión del dueño (doc 91 §4).
 
 /** Todas las columnas del frente: las bajadas (claves de las filas) y las del catálogo que aún no se bajaron. */
 function clavesDelFrente(filas) {
@@ -261,9 +261,52 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
     const filas = useMemo(() => window.postgresInventory || [], [revision]); // eslint-disable-line react-hooks/exhaustive-deps
     const frente = filas[0]?.scope_id || null;
     const claves = useMemo(() => clavesDelFrente(filas), [filas]);
-    const ctx = useMemo(() => contextoDelFrente({ claves, modelos: models }), [claves, models]);
-    const [sinonimos, setSinonimos] = useState(() => leerSinonimos(frente));
-    useEffect(() => setSinonimos(leerSinonimos(frente)), [frente]);
+    const [sinonimos, setSinonimos] = useState(() => leer('sinonimos', frente));
+    const [estandar, setEstandar] = useState(() => leer('estandar', frente));
+    const [noEntendidas, setNoEntendidas] = useState(() => leer('noEntendidas', frente));
+    const [aprendidas, setAprendidas] = useState(() => leer('aprendidas', frente));
+    // Lo del frente, compartido con el equipo (migración 55, docs/visor/91 §4). Mientras el servidor responde, y si no
+    // lo guarda, se usa lo de este navegador. `equipo.modo`: 'navegador' | 'equipo'.
+    const [equipo, setEquipo] = useState({ modo: 'navegador', aviso: '', puedeEditar: true, versiones: {}, error: '', pendientes: [] });
+    const equipoRef = useRef(equipo);
+    equipoRef.current = equipo;
+    const recargarDelEquipo = useCallback(async () => {
+        const f = frente;
+        const r = await leerDelEquipo(pedirPlanilla, f);
+        if (f !== frenteRef.current) return;   // ya es otro frente
+        if (r.modo !== 'equipo') {
+            setEquipo({ modo: 'navegador', aviso: r.aviso, puedeEditar: true, versiones: {}, error: '', pendientes: [] });
+            return;
+        }
+        const local = { estandar: leer('estandar', f), sinonimos: leer('sinonimos', f), aprendidas: leer('aprendidas', f) };
+        setSinonimos(r.datos.sinonimos); setEstandar(r.datos.estandar);
+        setNoEntendidas(r.datos.noEntendidas); setAprendidas(r.datos.aprendidas);
+        setEquipo({ modo: 'equipo', aviso: r.aviso, puedeEditar: r.puedeEditar, versiones: r.versiones, error: '',
+            pendientes: r.puedeEditar ? pendientesDeSubir(local, r.datos) : [] });
+    }, [frente]);
+    const frenteRef = useRef(frente);
+    frenteRef.current = frente;
+    useEffect(() => {
+        setSinonimos(leer('sinonimos', frente)); setEstandar(leer('estandar', frente));
+        setNoEntendidas(leer('noEntendidas', frente)); setAprendidas(leer('aprendidas', frente));
+        setEquipo({ modo: 'navegador', aviso: '', puedeEditar: true, versiones: {}, error: '', pendientes: [] });
+        if (frente) recargarDelEquipo();
+    }, [frente, recargarDelEquipo]);
+    /** Guarda un tipo: en el servidor si el frente es del equipo (y si falla, se dice y se vuelve a leer); si no, aquí. */
+    const persistir = useCallback(async (tipo, valor) => {
+        if (equipoRef.current.modo !== 'equipo') { guardar(tipo, frente, valor); return; }
+        const r = await guardarEnEquipo(pedirPlanilla, frente, tipo, valor);
+        if (!r.ok) { setEquipo(e => ({ ...e, error: r.error })); recargarDelEquipo(); return; }
+        setEquipo(e => ({ ...e, error: '', pendientes: e.pendientes.filter(t => t !== tipo) }));
+        if (!r.sinCambios) recargarDelEquipo();
+    }, [frente, recargarDelEquipo]);
+    const noEntendidasRef = useRef(noEntendidas);
+    noEntendidasRef.current = noEntendidas;
+    // El estándar y los sinónimos van en el contexto, pero cambiarlos no vuelve a leer categorías y niveles (`ctxBase`).
+    const ctxBase = useMemo(() => contextoDelFrente({ claves, modelos: models }), [claves, models]);
+    const ctx = useMemo(() => ({ ...ctxBase, estandar, sinonimos }), [ctxBase, estandar, sinonimos]);
+    const aprendidasRef = useRef(aprendidas);
+    aprendidasRef.current = aprendidas;
 
     // Categoría y niveles hacen falta para entender «nivel 1»: se leen al abrir, con avance, sin bloquear la caja.
     const [valores, setValores] = useState(null);
@@ -273,15 +316,15 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
         setValores(null);
         listo.current = (async () => {
             // Si no terminan, se entiende con lo que haya: cada pregunta las vuelve a pedir y, si siguen faltando, no da cifra.
-            await leerColumnasConTope(filas, ctx.columnasNecesarias, {
+            await leerColumnasConTope(filas, ctxBase.columnasNecesarias, {
                 alAvanzar: (h, t) => vivo && t > 1 && setPreparando(h < t ? `Leyendo categorías y niveles: ${h} de ${t} modelos…` : null),
             });
-            const v = valoresDelFrente(filas, ctx);
+            const v = valoresDelFrente(filas, ctxBase);
             if (vivo) { setValores({ de: filas, v }); setPreparando(null); }
             return v;
         })();
         return () => { vivo = false; };
-    }, [filas, ctx]);
+    }, [filas, ctxBase]);
     // El vocabulario es de ESTAS filas: con un inventario nuevo, el anterior no vale (decía «no hay puertas» al llegar).
     const vocab = useMemo(() => (valores?.de === filas ? crearVocabulario({ ...valores.v, columnas: claves, sinonimos }) : null), [valores, filas, claves, sinonimos]);
     const vocabRef = useRef(vocab);
@@ -322,11 +365,17 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
             esperando.current.set(id, { frase, op: opTurno });
             return;
         }
-        let intento = null, respuesta;
+        let intento = null, respuesta, deAprendida = null, aprendidaQueNoVale = null;
         try {
             if (!vocabRef.current && !op.vocab) await listo.current;
             const v = op.vocab || vocabRef.current || crearVocabulario({ ...valoresDelFrente(filas, ctx), columnas: claves, sinonimos });
-            intento = entender(frase, v, { ignorar: op.ignorar || [] });
+            // Una frase aprendida en este frente (Parte 3, doc 91) responde con su ficha, validada contra el frente de hoy.
+            const aprendida = !op.ignorar?.length && !op.ajustar ? aprendidaDe(aprendidasRef.current, frase) : null;
+            if (aprendida) {
+                const va = validarFicha(aprendida.ficha, { ctx, vocab: v });
+                if (va.ok) { intento = { ...va.intento, frase }; deAprendida = aprendida; } else aprendidaQueNoVale = va.motivos;
+            }
+            if (!intento) intento = entender(frase, v, { ignorar: op.ignorar || [] });
             // Seguir la pregunta anterior: «¿y en el segundo nivel?», «aíslalas», «solo los de arquitectura».
             const sinAnterior = intento.seguimiento === 'fuerte' && !ultimo.current && !intento.dudas.length;
             if (intento.seguimiento && ultimo.current) intento = continuar(ultimo.current, intento);
@@ -401,9 +450,62 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
         } catch (err) {
             respuesta = { tipo: 'aviso', texto: `No pude responder: ${err?.message || err}` };
         }
-        poner({ intento, respuesta, avance: null, ms: Math.round(performance.now() - t0) });
+        const notaAprendida = deAprendida ? `Frase aprendida en este frente${deAprendida.como ? `, enseñada como «${deAprendida.como}»` : ''}.`
+            : aprendidaQueNoVale ? `La frase aprendida ya no vale en este frente (${aprendidaQueNoVale.join(' ')}); se entendió de nuevo.` : '';
+        if (notaAprendida && respuesta?.cabeza) respuesta = { ...respuesta, notas: [notaAprendida, ...(respuesta.notas || [])], texto: `${respuesta.texto} ${notaAprendida}` };
+        // «No entendí»: se anota por frente para enseñarla luego (Referencias).
+        if (respuesta?.tipo === 'duda' && respuesta.dudas?.length) {
+            const dudas = respuesta.dudas.map(d => d.escrito);
+            if (equipoRef.current.modo === 'equipo') { setNoEntendidas(l => anotarNoEntendida(l, frase, dudas)); anotarEnEquipo(pedirPlanilla, frente, frase, dudas); }
+            else setNoEntendidas(l => { const n = anotarNoEntendida(l, frase, dudas); guardar('noEntendidas', frente, n); return n; });
+        }
+        poner({ intento, respuesta, avance: null, ms: Math.round(performance.now() - t0), aprendida: !!deAprendida });
         bajar();
-    }, [filas, ctx, claves, sinonimos, aislar, bajar]);
+    }, [filas, ctx, claves, sinonimos, aislar, bajar, frente]);
+
+    // Lo que se edita en «Referencias» (y «Recordar» en una respuesta): se guarda por frente.
+    const quitarNoEntendidas = useCallback(nueva => {
+        const antes = noEntendidasRef.current;
+        setNoEntendidas(nueva);
+        if (equipoRef.current.modo !== 'equipo') { guardar('noEntendidas', frente, nueva); return; }
+        for (const f of frasesQuitadas(antes, nueva)) {
+            quitarDelEquipo(pedirPlanilla, frente, f).then(r => { if (!r.ok) { setEquipo(e => ({ ...e, error: r.error })); recargarDelEquipo(); } });
+        }
+    }, [frente, recargarDelEquipo]);
+    const alCambiar = useCallback((tipo, valor) => {
+        if (tipo === 'estandar') { setEstandar(valor); persistir('estandar', valor); }
+        else if (tipo === 'sinonimos') { setSinonimos(valor); persistir('sinonimos', valor); }
+        else if (tipo === 'noEntendidas') quitarNoEntendidas(valor);
+        else if (tipo === 'restaurar') {
+            restaurarEnEquipo(pedirPlanilla, frente, valor.tipo, valor.version).then(r => { setEquipo(e => ({ ...e, error: r.ok ? '' : r.error })); recargarDelEquipo(); });
+        } else if (tipo === 'subirLocal') {
+            // Lo de este navegador pasa al equipo (la primera vez que el frente se guarda en el servidor).
+            for (const t of equipoRef.current.pendientes) persistir(t, leer(t, frente));
+        } else {
+            const n = tipo === 'olvidar' ? olvidar(aprendidasRef.current, valor) : tipo === 'cambiarFrase' ? cambiarFrase(aprendidasRef.current, valor.frase, valor.nueva) : valor;
+            setAprendidas(n); persistir('aprendidas', n);
+        }
+    }, [frente, persistir, quitarNoEntendidas, recargarDelEquipo]);
+    const recordar = useCallback((frase, ficha, { entendi = '', como = null } = {}) => {
+        const n = aprender(aprendidasRef.current, frase, ficha, { entendi, como });
+        setAprendidas(n); persistir('aprendidas', n);
+        quitarNoEntendidas(quitarNoEntendida(noEntendidasRef.current, frase));
+    }, [persistir, quitarNoEntendidas]);
+    /** Enseñar una frase: «cómo se dice» tiene que entenderse entera y dar una ficha válida; esa ficha queda aprendida. */
+    const ensenar = useCallback((frase, como) => {
+        const v = vocabRef.current;
+        if (!v) return { ok: false, motivo: 'El frente aún se está leyendo; prueba en un momento.' };
+        const i = entender(como, v);
+        if (i.dudas.length) return { ok: false, motivo: `Tampoco entiendo ${i.dudas.map(d => `«${d.escrito}»`).join(' ')}. Escríbelo de otra forma.` };
+        if (i.accion === 'noPuedo' || i.ausentes.length) return { ok: false, motivo: 'Eso no da una cifra en este frente.' };
+        if (i.seguimiento === 'fuerte') return { ok: false, motivo: 'Escribe la pregunta entera, sin «esos» ni «y en…».' };
+        if (['seleccionado', 'planta', 'nada'].includes(i.accion)) return { ok: false, motivo: 'Eso no se puede guardar como consulta.' };
+        const ficha = fichaDeIntento(i);
+        const va = validarFicha(ficha, { ctx, vocab: v });
+        if (!va.ok) return { ok: false, motivo: va.motivos.join(' ') };
+        recordar(frase, ficha, { entendi: descripcionDelIntento(va.intento), como });
+        return { ok: true };
+    }, [ctx, recordar]);
 
     // El modelo terminó de cargar (filas nuevas y su vocabulario): se responden los turnos que esperaban.
     useEffect(() => {
@@ -416,10 +518,10 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
     // «placas» es la categoría X: se guarda como sinónimo del frente y se vuelve a preguntar.
     const guardarSinonimo = useCallback((h, palabra, categoria) => {
         const nuevos = { ...sinonimos, [palabra]: [...new Set([...(sinonimos[palabra] || []), categoria])] };
-        try { localStorage.setItem(claveSinonimos(frente), JSON.stringify(nuevos)); } catch { /* sin almacén: vale para esta sesión */ }
+        persistir('sinonimos', nuevos);   // sin almacén ni servidor: vale para esta sesión
         setSinonimos(nuevos);
         preguntar(h.pregunta, { ...h.op, vocab: crearVocabulario({ ...(valores?.de === filas ? valores.v : valoresDelFrente(filas, ctx)), columnas: claves, sinonimos: nuevos }) });
-    }, [sinonimos, frente, preguntar, valores, filas, ctx, claves]);
+    }, [sinonimos, persistir, preguntar, valores, filas, ctx, claves]);
 
     const columnasElegibles = useMemo(() => [...claves].sort((a, b) => nombreCorto(a).localeCompare(nombreCorto(b), 'es')), [claves]);
     const selectorDeColumna = alElegir => (
@@ -484,17 +586,9 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
                 <button role="tab" aria-selected={pestana === 'referencias'} className={pestana === 'referencias' ? 'activa' : ''} onClick={() => setPestana('referencias')}>Referencias</button>
             </div>
             {pestana === 'referencias' && (
-                <div className="preguntar-lista preguntar-referencias">
-                    <p className="preguntar-ref-titulo">Referencias del frente</p>
-                    <p>Aquí estarán los documentos contra los que se revisa el modelo de este frente. Solo tablas (Excel o CSV): sin IA, se compara valor a valor con lo parametrizado.</p>
-                    <ul>
-                        <li><strong>Itemizado de partidas</strong> · el mismo de la Planilla: revisar el código de partida de cada elemento.</li>
-                        <li><strong>Lista de interés</strong> · tu Excel de códigos, zonas o elementos: cuánto hay de cada fila y dónde.</li>
-                        <li><strong>Requisitos de información</strong> · qué parámetros debe tener cada categoría y con qué valores.</li>
-                        <li><strong>Preguntas guardadas</strong> · para repetirlas con cada versión del modelo.</li>
-                    </ul>
-                    <p className="preguntar-tenue">En preparación (docs/visor/88). Hoy el itemizado se sube y se revisa en la Planilla.</p>
-                </div>
+                <PreguntarReferencias frente={frente} categorias={vocab?.categorias || []} columnas={claves} estandar={estandar} sinonimos={sinonimos}
+                    noEntendidas={noEntendidas} aprendidas={aprendidas} alCambiar={alCambiar} ensenar={ensenar} equipo={equipo}
+                    preguntar={f => { setPestana('conversacion'); preguntar(f); }} />
             )}
             {pestana === 'conversacion' && <>
             <div className="preguntar-lista" ref={lista}>
@@ -546,6 +640,9 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
                                         <div className="preguntar-acciones">
                                             <button onClick={() => aislar(r.claves)}>Aislar</button>
                                             <button onClick={() => verEnPlanilla(r.claves)}>Ver en la Planilla</button>
+                                            {r.ficha && equipo.puedeEditar && !h.aprendida && (h.op?.ignorar?.length || h.op?.ajustar || h.op?.vocab) && !aprendidaDe(aprendidas, h.pregunta) && (
+                                                <button title="La próxima vez, esta frase responde así sin preguntar" onClick={() => recordar(h.pregunta, r.ficha, { entendi: r.entendi })}>Recordar esta frase</button>
+                                            )}
                                         </div>
                                     )}
                                     {r.entendi && (

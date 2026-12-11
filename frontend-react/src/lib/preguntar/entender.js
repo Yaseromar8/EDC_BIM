@@ -25,7 +25,7 @@ import { normalizar, palabras, parecida, singular } from './texto.js';
 import {
     GRUPOS_DE_CATEGORIAS, GRUPOS_DE_DISCIPLINAS, ORDENES, CANTIDAD, MEDIDAS, PALABRAS_DE_AGRUPAR, GRUPOS_DE_AGRUPAR,
     REVISIONES, PALABRAS_DE_VACIO, NO_CALCULO, RELLENO, UNIDADES_DE_LONGITUD, GENERICAS_DE_DATO, COLUMNAS_COMUNES,
-    NEGACIONES, PUENTE_DE_NEGACION, COMPARADORES, UNIDADES_DE_COMPARAR, ORDEN, PORCENTAJE, DONDE, CATALOGO,
+    ESTANDAR, NEGACIONES, PUENTE_DE_NEGACION, COMPARADORES, UNIDADES_DE_COMPARAR, ORDEN, PORCENTAJE, DONDE, CATALOGO,
     VERBOS_CON_PRONOMBRE, DEMOSTRATIVOS, COLORES,
 } from './sinonimos.js';
 import { numeroDe, partesDeNivel, indiceDeNiveles, resolverNivel } from './niveles.js';
@@ -301,6 +301,23 @@ export function entender(frase, v = crearVocabulario(), { ignorar = [], sinCorte
         if (PALABRAS_DE_VACIO.some(p => exacta(ps.slice(col.j, col.j + formaDe(p).length), formaDe(p)))) continue;   // «tiene la marca vacía»
         marcar(i, col.j, 'filtro');
         r.filtros.push({ tipo: 'conDato', clave: col.clave, candidatas: col.candidatas, nombre: col.nombre, escrito: ps.slice(i, col.j).join(' '), i });
+    }
+
+    // 0.9 · El estándar del frente: «sin los parámetros completos», «según el estándar», «qué le falta a las columnas».
+    //       Antes de «lo que no se calcula»: «no cumplen el estándar» es una revisión de datos, no una norma.
+    //       Primero exactas; con errores de tipeo solo las que dicen «estándar» o «requisitos»: con tolerancia,
+    //       «incompletos» pasaba por «completos» y los que cumplen salían como los que no.
+    const deEstandar = porLargo([...ESTANDAR.fallan, ...ESTANDAR.cumplen]);
+    for (const tolerante of [false, true]) {
+        if (r.revision) break;
+        for (const f of deEstandar) {
+            if (tolerante && !/estandar|requisitos/.test(f)) continue;
+            const h = buscar(f, 0, !tolerante);
+            if (!h) continue;
+            marcar(...h, 'revision');
+            r.revision = { tipo: 'estandar', parametro: null, ...(ESTANDAR.cumplen.includes(f) ? { cumplen: true } : {}), i: h[0] };
+            break;
+        }
     }
 
     // 1 · Lo que no se calcula: interferencias, geometría, normas, costos.

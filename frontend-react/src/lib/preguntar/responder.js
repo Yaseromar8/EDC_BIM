@@ -14,6 +14,7 @@ import { calcular, textoDeResultado, formatearNumero, leerValor } from '../inven
 import { agruparModelos } from '../gruposDeModelos.js';
 import { inventoryRowKey } from '../inventoryIdentity.js';
 import { UNIDADES_DE_LONGITUD, PALETA_DE_FILTROS } from './sinonimos.js';
+import { clavesDelEstandar, revisarEstandar } from './estandar.js';
 import { normalizar } from './texto.js';
 import { gruposDeNiveles } from './niveles.js';
 
@@ -56,7 +57,7 @@ const comillas = xs => xs.map(x => `«${x}»`);
  * partida, la disciplina de cada modelo, y cómo leer un valor de una fila (también los virtuales `@nivel` y `@modelo`).
  * @param {{claves: string[], modelos: {urn:string, name?:string, label?:string}[]}} p  claves = bajadas + catálogo
  */
-export function contextoDelFrente({ claves = [], modelos = [] } = {}) {
+export function contextoDelFrente({ claves = [], modelos = [], estandar = null, sinonimos = {} } = {}) {
     const hay = new Set(claves);
     const claveCategoria = CLAVES_DE_CATEGORIA.find(k => hay.has(k)) || null;
     const clavesNivel = CLAVES_DE_NIVEL.filter(k => hay.has(k));
@@ -79,7 +80,7 @@ export function contextoDelFrente({ claves = [], modelos = [] } = {}) {
         .sort((a, b) => Number(RE_DIAMETRO_SECUNDARIO.test(nombreCorto(a))) - Number(RE_DIAMETRO_SECUNDARIO.test(nombreCorto(b))) || nombreCorto(a).length - nombreCorto(b).length);
     const principales = PRINCIPALES.map(([nombre, ks]) => [nombre, ks.find(k => hay.has(k))]).filter(([, k]) => k);
     return { claves, claveCategoria, clavesNivel, clavePartida, disciplina, urnDe, nivelDe, valorDe, columnasDeDiametro, principales,
-        columnasNecesarias: [claveCategoria, ...clavesNivel, clavePartida].filter(Boolean) };
+        estandar, sinonimos, columnasNecesarias: [claveCategoria, ...clavesNivel, clavePartida].filter(Boolean) };
 }
 
 /** Lo que el vocabulario necesita del frente: los valores de categoría, los nombres de nivel y las disciplinas. */
@@ -127,6 +128,7 @@ export function columnasQuePide(intento, ctx) {
             : ctx.columnasDeDiametro.filter(c => RE_DIAMETRO_EXACTO.test(nombreCorto(c))))) k.add(c);
     }
     if (intento.accion === 'seleccionado') for (const [, c] of ctx.principales) k.add(c);
+    if (intento.revision?.tipo === 'estandar') for (const c of clavesDelEstandar(ctx.estandar, ctx.claves || [])) k.add(c);
     return [...k].filter(c => c && !c.startsWith('@'));
 }
 
@@ -289,7 +291,9 @@ function conCabeza(r, cabeza, ...notas) {
 // ── Lo que se entendió, en palabras ───────────────────────────────────────────────────────────────────────────────
 const VERBO = { contar: 'Contar', sumar: 'Sumar', aislar: 'Aislar', ocultar: 'Ocultar', revisar: 'Revisar', colorear: 'Pintar', catalogo: 'Parámetros de' };
 const REVISION = { vacio: p => `${p ? nombreCorto(p) : 'parámetro'} vacío`, sinNivel: () => 'sin nivel', sinPartida: () => 'sin código de partida',
-    duplicados: () => 'duplicados', nivelesMal: () => 'niveles mal escritos' };
+    duplicados: () => 'duplicados', nivelesMal: () => 'niveles mal escritos', estandar: () => 'según el estándar del frente' };
+/** Lo entendido, en palabras («Contar · Walls · nivel «Nivel 1»»): lo que dice una frase aprendida. */
+export function descripcionDelIntento(intento) { return entendido(intento); }
 function entendido(intento, { campo = null, diametro = null } = {}) {
     const partes = [intento.orden?.objetivo === 'elementos' ? 'Ordenar' : (VERBO[intento.accion] || intento.accion)];
     if (intento.accion === 'sumar' && campo && !intento.orden) partes[0] += ` ${nombreCorto(campo)}`;
@@ -406,7 +410,8 @@ function notaDeParametros(intento, ctx) {
     const usa = tipo => (intento.filtros || []).some(f => f.tipo === tipo) || (intento.grupos || []).some(g => g.tipo === tipo);
     const partes = cols.map(k => `«${k}»`);
     if (usa('nivel') || intento.revision?.tipo === 'sinNivel') partes.push(`nivel = el primer dato de ${lista(ctx.clavesNivel.map(nombreCorto), 'o')}`);
-    if (usa('categoria') && ctx.claveCategoria) partes.push(ctx.claveCategoria.startsWith('__') ? 'categoría de Revit' : `categoría = «${ctx.claveCategoria}»`);
+    if (intento.revision?.tipo === 'estandar') partes.push('los de cada regla del estándar (tabla)');
+    if ((usa('categoria') || intento.revision?.tipo === 'estandar') && ctx.claveCategoria) partes.push(ctx.claveCategoria.startsWith('__') ? 'categoría de Revit' : `categoría = «${ctx.claveCategoria}»`);
     if (usa('modelo') || usa('disciplina')) partes.push('disciplina = el código del nombre del archivo (-AR-, -ST-…)');
     if (usa('texto')) partes.push('texto buscado en el nombre y el tipo');
     return partes.length ? `Parámetros revisados: ${partes.join('; ')}.` : '';
@@ -470,7 +475,7 @@ function responderBase(intento, filas, ctx, { cajaDe = null, catalogoDe = null }
 
     if (intento.accion === 'catalogo') return catalogo(intento, de, ctx, catalogoDe);
     if (intento.orden?.objetivo === 'elementos') return conTodos(ordenarElementos(intento, de, ctx));
-    if (intento.accion === 'revisar') return conTodos(revisar(intento, de, ctx, cajaDe));
+    if (intento.accion === 'revisar') return conTodos(revisar(intento, de, ctx, cajaDe, filas));
 
     if (intento.accion === 'sumar') {
         const campo = intento.medida?.clave;
@@ -515,7 +520,7 @@ function notaDeMedida(intento, de, base) {
     return ` Columna «${f.clave}»; valores que entran (${formatearNumero(enMm(f.num, f.unidad))} mm ± 5 %): ${lista}${vals.length > 8 ? '…' : ''}.`;
 }
 
-function revisar(intento, de, ctx, cajaDe) {
+function revisar(intento, de, ctx, cajaDe, filas = de) {
     const grupos = intento.grupos.length ? intento.grupos : [{ tipo: 'disciplina' }, { tipo: 'categoria' }];
     const tipo = intento.revision.tipo;
     const resultado = (malas, criterio = '') => conCabeza({
@@ -537,11 +542,56 @@ function revisar(intento, de, ctx, cajaDe) {
         return resultado(de.filter(f => vacio(f[ctx.clavePartida])));
     }
     if (tipo === 'nivelesMal') return nivelesMalEscritos(de, ctx, intento);
+    if (tipo === 'estandar') return segunElEstandar(intento, de, filas, ctx, grupos);
     if (tipo === 'duplicados') {
         if (!cajaDe) return { tipo: 'aviso', texto: 'Para buscar duplicados hace falta el modelo cargado en el visor.' };
         return duplicados(de, ctx, cajaDe, intento);
     }
     return { tipo: 'aviso', texto: 'No sé hacer esa revisión todavía.' };
+}
+
+// ── El estándar del frente (docs/visor/91) ──────────────────────────────────────────────────────────────────────
+// Una fila por regla: categoría y parámetro, cuántos se revisaron, cuántos no tienen dato, cuántos tienen un valor
+// que el estándar no admite y el % que cumple. La fila aísla los que fallan. Lo que no se pudo revisar se dice.
+const pct = (a, b) => (b ? `${(100 * a / b).toLocaleString('es-PE', { maximumFractionDigits: 1 })} %` : '—');
+function segunElEstandar(intento, de, filas, ctx, grupos) {
+    const est = ctx.estandar;
+    if (!est?.reglas?.length) return { tipo: 'aviso', texto: 'Este frente aún no tiene estándar de parámetros. Súbelo en la pestaña «Referencias» '
+        + '(un Excel con Categoría · Parámetro · Obligatorio · Valores admitidos; hay una plantilla para bajar).' };
+    if (!ctx.claveCategoria) return { tipo: 'aviso', texto: 'Este frente no tiene columna de categoría: el estándar va por categoría.' };
+    const r = revisarEstandar(de, filas, est, ctx, { sinonimos: ctx.sinonimos });
+    const aplicadas = r.reglas.filter(x => x.revisados > 0);
+    if (!aplicadas.length) {
+        const cats = [...new Set(de.map(f => ctx.valorDe(f, ctx.claveCategoria)).filter(Boolean))];
+        return { tipo: 'aviso', texto: `El estándar no tiene reglas para estos elementos${cats.length ? ` (${lista(comillas(cats.slice(0, 8)))}${cats.length > 8 ? '…' : ''})` : ''}.` };
+    }
+    const cumplen = intento.revision.cumplen === true;
+    const malas = new Set(r.fallan);
+    const revisados = de.filter(f => aplicadas.some(x => x.categorias.includes(ctx.valorDe(f, ctx.claveCategoria))));
+    const resultado = cumplen ? revisados.filter(f => !malas.has(f)) : r.fallan;
+    const conValores = aplicadas.some(x => x.regla.admitidos || x.regla.patron);
+    const celdaCat = x => (x.categorias.length === 1 && x.categorias[0] === x.regla.categoria ? x.regla.categoria : `${x.regla.categoria} (${x.categorias.join(', ')})`);
+    const tabla = grupos.length && intento.grupos.length ? tablaPor(resultado, grupos, ctx, null, intento.orden) : {
+        columnas: ['Categoría', 'Parámetro', 'Revisados', 'Sin dato', ...(conValores ? ['No admitido'] : []), 'Cumplen'],
+        filas: aplicadas.map(x => ({
+            celdas: [celdaCat(x), x.regla.parametro + (x.regla.obligatorio ? '' : ' (opcional)'), x.revisados.toLocaleString('es-PE'),
+                x.sinDato.length.toLocaleString('es-PE'), ...(conValores ? [x.regla.admitidos || x.regla.patron ? x.noAdmitido.length.toLocaleString('es-PE') : '—'] : []),
+                pct(x.revisados - x.sinDato.length - x.noAdmitido.length, x.revisados)],
+            claves: [...x.sinDato, ...x.noAdmitido].map(inventoryRowKey),
+        })),
+    };
+    const notas = [
+        `${plural(aplicadas.length, 'regla revisada', 'reglas revisadas')} de ${est.reglas.length}${est.archivo ? ` (${est.archivo})` : ''}; cada fila de la tabla aísla los que fallan.`,
+        r.sinCategoria.length ? `${plural(r.sinCategoria.length, 'regla es', 'reglas son')} de categorías que este frente no tiene: ${lista(comillas([...new Set(r.sinCategoria.map(x => x.categoria))]))}.` : '',
+        ...r.sinColumna.filter(x => aplicadas.some(a => a.regla === x)).slice(0, 3).map(x => `El frente no tiene ninguna columna «${x.parametro}» (la pide «${x.categoria}»): a todos esos elementos les falta.`),
+        aplicadas.some(x => x.regla.itemizado) ? 'Las reglas «del itemizado» solo revisan que haya dato.' : '',
+    ];
+    const cabeza = cumplen
+        ? `${plural(resultado.length, 'elemento cumple', 'elementos cumplen')} el estándar, de ${revisados.length.toLocaleString('es-PE')} revisados (${malas.size.toLocaleString('es-PE')} no).`
+        : malas.size ? `${plural(malas.size, 'elemento no cumple', 'elementos no cumplen')} el estándar, de ${revisados.length.toLocaleString('es-PE')} revisados.`
+            : `Los ${plural(revisados.length, 'elemento revisado cumple', 'elementos revisados cumplen')} el estándar.`;
+    return conCabeza({ tipo: 'cifra', entendi: entendido(intento), claves: resultado.map(inventoryRowKey), tabla, aislar: intento.tambien.includes('aislar') },
+        cabeza, ...notas);
 }
 
 /** Niveles con el mismo nombre escrito de varias formas (la misma regla que al filtrar por nivel: niveles.js). */

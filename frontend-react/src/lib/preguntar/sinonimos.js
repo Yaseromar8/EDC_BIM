@@ -117,6 +117,24 @@ export const REVISIONES = [
     ['duplicados', ['elementos duplicados', 'elementos repetidos', 'duplicados', 'duplicadas', 'duplicado', 'repetidos', 'repetidas',
         'superpuestos', 'superpuestas']],
 ];
+// EL ESTÁNDAR DEL FRENTE (docs/visor/91): las reglas del Excel de requisitos. Se buscan ANTES que «lo que no se
+// calcula»: «no cumplen el estándar» es una revisión de datos, no de normas. `cumplen`: se piden los que sí cumplen.
+export const ESTANDAR = {
+    fallan: ['sin los parametros completos', 'sin parametros completos', 'sin todos los parametros', 'sin todos sus parametros',
+        'no tienen los parametros completos', 'no tiene los parametros completos', 'no tienen todos los parametros',
+        'no tiene todos los parametros', 'con parametros incompletos', 'con los parametros incompletos', 'parametros incompletos',
+        'parametros faltantes', 'parametros que faltan', 'parametros que les faltan', 'parametros obligatorios',
+        'tienen los parametros completos', 'tiene los parametros completos', 'parametros completos',
+        'no cumplen el estandar', 'no cumple el estandar', 'no cumplen con el estandar', 'no cumple con el estandar',
+        'incumplen el estandar', 'incumple el estandar', 'fuera del estandar', 'fuera de estandar',
+        'segun el estandar', 'segun estandar', 'contra el estandar', 'con el estandar', 'del estandar', 'el estandar', 'estandar',
+        'que le falta', 'que les falta', 'que le faltan', 'que les faltan', 'le falta', 'les falta', 'le faltan', 'les faltan',
+        'el modelo contra los requisitos', 'el modelo contra el estandar', 'el modelo segun el estandar',
+        'contra los requisitos', 'segun los requisitos', 'requisitos de informacion', 'los requisitos', 'requisitos'],
+    cumplen: ['con los parametros completos', 'con parametros completos', 'con todos los parametros', 'con todos sus parametros',
+        'cumplen el estandar', 'cumple el estandar', 'cumplen con el estandar', 'cumple con el estandar', 'que cumplen el estandar',
+        'cumplen los requisitos', 'cumple los requisitos'],
+};
 export const PALABRAS_DE_VACIO = ['vacios', 'vacias', 'vacio', 'vacia', 'en blanco', 'sin llenar', 'sin dato', 'sin datos', 'sin valor',
     'sin rellenar', 'sin informacion', 'sin info', 'no tienen', 'no tiene', 'no tengan', 'no tenga', 'no contienen', 'no contengan',
     'no llevan', 'no lleven', 'sin'];

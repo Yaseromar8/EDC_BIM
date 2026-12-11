@@ -26,6 +26,8 @@
 //   contarGrupos bool                                         «cuántos niveles»: la cifra es el número de grupos
 //   ordenar      null | { dir: 'desc' | 'asc', limite?: entero > 0, objetivo: 'grupos' | 'elementos' }
 //   revision     null | { tipo: 'vacio', columna } | { tipo: 'sinNivel' | 'sinPartida' | 'duplicados' | 'nivelesMal' }
+//                       | { tipo: 'estandar', cumplen?: true }   el estándar del frente (docs/visor/91): los que no lo
+//                                                                cumplen, o los que sí con `cumplen`
 //   porcentaje   bool   la parte es la ficha entera; el total, solo los filtros con `enTotal` (ninguno: el frente)
 //
 // `columna` es una clave «Grupo::Nombre» del frente, un nombre común («tipo», «familia», «comentarios», «marca»,
@@ -37,17 +39,17 @@ import { partesDeNivel, resolverNivel } from './niveles.js';
 import { normalizar } from './texto.js';
 
 export const VERSION_DE_FICHA = 1;
-const ACCIONES = ['contar', 'sumar', 'revisar', 'catalogo', 'quitarColores', 'mostrarTodo'];
-const CAMPOS = ['version', 'accion', 'ver', 'pintar', 'filtros', 'medida', 'agrupar', 'contarGrupos', 'ordenar', 'revision', 'porcentaje'];
-const CAMPOS_DE_FILTRO = {
+export const ACCIONES = ['contar', 'sumar', 'revisar', 'catalogo', 'quitarColores', 'mostrarTodo'];
+export const CAMPOS = ['version', 'accion', 'ver', 'pintar', 'filtros', 'medida', 'agrupar', 'contarGrupos', 'ordenar', 'revision', 'porcentaje'];
+export const CAMPOS_DE_FILTRO = {
     categoria: ['valores'], nivel: ['valores'], disciplina: ['valores'], valor: ['columna', 'texto', 'numero', 'unidad'],
     diametro: ['numero', 'unidad'], comparar: ['columna', 'medida', 'op', 'valor', 'valor2', 'unidad'], contiene: ['columna', 'texto'],
     conDato: ['columna'], texto: ['texto'], elementos: ['claves', 'origen'],
 };
 const MEDIDAS = { volumen: ['volumen', 'volume'], area: ['area', 'área'], longitud: ['longitud', 'length'], peso: ['peso', 'weight'] };
-const GRUPOS = ['nivel', 'categoria', 'modelo', 'disciplina'];
-const REVISIONES = ['vacio', 'sinNivel', 'sinPartida', 'duplicados', 'nivelesMal'];
-const VIRTUALES = ['@nivel', '@modelo', '@archivo', '@familia', '@nombre'];
+export const GRUPOS = ['nivel', 'categoria', 'modelo', 'disciplina'];
+export const REVISIONES = ['vacio', 'sinNivel', 'sinPartida', 'duplicados', 'nivelesMal', 'estandar'];
+export const VIRTUALES = ['@nivel', '@modelo', '@archivo', '@familia', '@nombre'];
 const OPS = ['>', '<', '>=', '<=', 'entre'];
 const esObjeto = x => x && typeof x === 'object' && !Array.isArray(x);
 const numero = x => typeof x === 'number' && Number.isFinite(x);
@@ -84,7 +86,7 @@ export function fichaDeIntento(i) {
     if (i.grupos?.length) ficha.agrupar = i.grupos.map(g => (g.tipo === 'campo' ? { columna: columnaDe(g) } : g.tipo));
     if (i.contarGrupos) ficha.contarGrupos = true;
     if (i.orden) ficha.ordenar = { dir: i.orden.dir, objetivo: i.orden.objetivo, ...(i.orden.limite ? { limite: i.orden.limite } : {}) };
-    if (i.revision) ficha.revision = { tipo: i.revision.tipo, ...(i.revision.tipo === 'vacio' && i.revision.parametro ? { columna: columnaDe({ nombre: i.revision.nombre, clave: i.revision.parametro }) } : {}) };
+    if (i.revision) ficha.revision = { tipo: i.revision.tipo, ...(i.revision.cumplen ? { cumplen: true } : {}), ...(i.revision.tipo === 'vacio' && i.revision.parametro ? { columna: columnaDe({ nombre: i.revision.nombre, clave: i.revision.parametro }) } : {}) };
     if (i.porcentaje) ficha.porcentaje = true;
     return ficha;
 }
@@ -224,7 +226,10 @@ export function validarFicha(ficha, { ctx, vocab }) {
         const rv = ficha.revision;
         if (!esObjeto(rv) || !REVISIONES.includes(rv.tipo)) mal(`«revision.tipo» tiene que ser ${REVISIONES.join(', ')}.`);
         else if (rv.tipo === 'vacio') { const c = columna(rv.columna, 'revision'); if (c) revision = { tipo: 'vacio', parametro: c.clave, candidatas: c.candidatas, nombre: c.nombre }; }
-        else revision = { tipo: rv.tipo, parametro: null };
+        else if (rv.tipo === 'estandar') {
+            if (rv.cumplen !== undefined && typeof rv.cumplen !== 'boolean') mal('«revision.cumplen» es true o false.');
+            else revision = { tipo: 'estandar', parametro: null, ...(rv.cumplen ? { cumplen: true } : {}) };
+        } else revision = { tipo: rv.tipo, parametro: null };
     }
     if (ficha.accion === 'revisar' && !revision) mal('«revisar» pide «revision».');
     if (revision && ficha.accion !== 'revisar') mal('Una «revision» va con la acción «revisar».');
