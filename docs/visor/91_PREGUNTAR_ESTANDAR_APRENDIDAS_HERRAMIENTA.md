@@ -344,6 +344,42 @@ se conecta en esta etapa).
 
 ---
 
+## 5 bis · Medido EN PRODUCCIÓN tras publicar (11-dic-2026, 00:15–00:35)
+
+Publicado: migración 55 (aplicada y verificada el 10-dic), backend `a778bc3d` (= `1c3df22d` + `--no-control-socket`) y
+el visor. **El paso 3 (`preparar_columnas.py`) NO se corrió**: el servidor preparó las columnas a demanda.
+
+**Incidente previo, ajeno al código.** De ~23:05 a ~00:10 el bucket `yaser-pqt08-talara` respondió **403
+«billing account … disabled in state delinquent»** a todo (lectura y escritura; también Docs: una subida RVT del dueño
+falló igual). El cobro automático del 1-dic a la tarjeta principal fue rechazado y la cuenta quedó en mora aunque se
+pagó a mano el 8-dic. El dueño cambió la tarjeta principal; desde ~00:10 el bucket responde. Mientras duró, la
+preparación de columnas construía cada modelo y no podía guardarlo, así que volvía a empezar (40 modelos «sin
+terminar» tres veces seguidas). **Arreglado y desplegado (11-dic, `a10b4b1e`, verificado en /api/health):** `backend/inventory_http.py` pausa
+el almacén 300 s (`INVENTORY_PAUSA_ALMACEN_S`) al primer fallo de lectura o escritura; durante la pausa no se llama a GCS
+y las columnas se sirven por modelo, como sin GCS. 3 pruebas nuevas en `tests/test_columnas_preparadas.py`; inventario
+125/125; suite entera 3.311 bien y 1 falla, la de siempre (`test_reconstruccion_desde_cero`).
+
+**Las 21 frases, navegador en frío (recargado), servidor recién preparando** (00:20):
+
+- Todas las cifras iguales a las de §5: 47.549 · 62.883 · 284.089 · 8.878 · 774 · 2.835 · 4.811 · 4.233,6 m³ ·
+  29.692,4 m · 248.913 · 46.035 · 286 · 146 · 22,9→19,34 m³ · 46,9 % · 14 colores/4.811 · 24.948/13.332/5.210.
+  Contado aparte en esta sesión sólo por categoría (774 puertas, 8.878 columnas, 53.148 muros: iguales); el resto se
+  compara con el conteo aparte de §5, sobre los mismos datos.
+- 18 de 21 en 1,7 s o menos. Lentas, porque el servidor aún fabricaba columnas de modelos sin preparar:
+  «aísla el segundo nivel» **17,8 s**, «tuberías de 4 pulgadas» **15,9 s**, «elementos con la marca vacía» **23,4 s**.
+
+**Las tres lentas otra vez, navegador en frío (recargado), servidor ya preparado** (00:33):
+
+| Pregunta | §5 (backend viejo) | Servidor preparando | **Servidor preparado** |
+|---|---|---|---|
+| aísla el segundo nivel | 2,5 s | 17,8 s | **3,3 s** |
+| tuberías de 4 pulgadas | 1,7 s | 15,9 s | **2,2 s** |
+| elementos con la marca vacía | 23,7 s | 23,4 s | **1,6 s** |
+
+**Conclusión.** Con las columnas preparadas en el servidor, la marca vacía baja de **23,7 s a 1,6 s** (lo que prometía
+la Parte 1). La primera vez que se pregunta por un modelo sin preparar cuesta lo mismo o más que antes; por eso el
+paso 3 (prepararlas de noche, antes de que pregunte nadie) sigue siendo lo recomendado para el resto de frentes.
+
 ## 6 · Pruebas ejecutadas (todas en local)
 
 | Banco | Resultado |
