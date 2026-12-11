@@ -204,6 +204,8 @@ POLITICAS_POR_BLUEPRINT = {
     # Itemizado de la obra (Planilla del visor): sesión aquí; guardia de obra en las tres
     # rutas y administrador de la obra para cambiarlo, por dentro.
     'planilla': _SESION,
+    # Preguntar por frente (sql/55): guardia de obra en las dos rutas; cambiar, solo el administrador de la obra.
+    'preguntar': _SESION,
     'reviews': _SESION, 'transmittals': _SESION, 'rfis_bp': _SESION,
     # El directorio de obra y «Mi Trabajo»: exigen sesion, y cada ruta
     # comprueba obra o pertenencia por dentro.

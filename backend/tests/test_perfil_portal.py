@@ -43,7 +43,7 @@ PORTAL_SRC = os.path.join(RAIZ, 'frontend-docs', 'src')
 DEL_VISOR = ('/api/lob', '/api/compare', '/api/inventory', '/api/geo',
              '/api/link', '/api/dashboards', '/api/planilla', '/api/civil',
              '/api/rfis', '/api/redlines', '/api/presupuesto', '/api/schedule',
-             '/api/build', '/api/hubs', '/api/images/proxy')
+             '/api/build', '/api/hubs', '/api/images/proxy', '/api/preguntar')
 
 
 def _rutas_del_perfil_portal():

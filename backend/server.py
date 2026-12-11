@@ -975,6 +975,7 @@ if PERFIL_DESPLIEGUE != 'portal':
     from routes.link import link_bp
     from routes.dashboards import dashboards_bp
     from routes.planilla import planilla_bp
+    from routes.preguntar import preguntar_bp
     from routes.civil_ghost import civil_ghost_bp
     from routes.civil_solids import civil_solids_bp
 
@@ -982,6 +983,7 @@ if PERFIL_DESPLIEGUE != 'portal':
     app.register_blueprint(link_bp)
     app.register_blueprint(dashboards_bp)
     app.register_blueprint(planilla_bp)   # itemizado de la obra para la Planilla (sql/40)
+    app.register_blueprint(preguntar_bp)  # estándar y frases de Preguntar por frente (sql/55, docs/visor/91)
     app.register_blueprint(civil_ghost_bp)
     app.register_blueprint(civil_solids_bp)
     app.register_blueprint(civil_da_bp)
