@@ -43,6 +43,7 @@ async function bajarExcel(hojas, nombre) {
 const NOMBRE_DEL_TIPO = { estandar: 'el estándar', sinonimos: 'los sinónimos', aprendidas: 'las frases aprendidas' };
 
 export default function PreguntarReferencias({ frente, categorias, columnas, estandar, sinonimos, noEntendidas, aprendidas, alCambiar, ensenar, preguntar,
+    claude = null, cambiarClaude = null,
     equipo = { modo: 'navegador', aviso: '', puedeEditar: true, versiones: {}, error: '', pendientes: [] } }) {
     const delEquipo = equipo.modo === 'equipo';
     const dondeSeGuarda = delEquipo ? 'guardado para el equipo' : 'guardado en este navegador';
@@ -256,10 +257,50 @@ export default function PreguntarReferencias({ frente, categorias, columnas, est
                 ))}</ul>
             ) : <p className="preguntar-tenue">Ninguna. Una frase se aprende al enseñarla, o con «Recordar» en una respuesta que necesitó ayuda.</p>}
 
+            {claude?.admin && <ClaudeDelFrente claude={claude} cambiar={cambiarClaude} />}
+
             <p className="preguntar-tenue pref-pie">{delEquipo
                 ? (equipo.puedeEditar ? 'Todo esto se guarda para el equipo del frente; el estándar guarda sus versiones.' : 'Todo esto es del equipo del frente; solo el administrador de la obra lo cambia.')
                 : 'Todo esto se guarda en este navegador, por frente.'}</p>
         </div>
+    );
+}
+
+/**
+ * CLAUDE en este frente (docs/visor/92, migración 56). Solo lo ve el administrador de la obra: el interruptor (apaga al
+ * instante, sin tocar Render), el effort, el gasto de hoy y del mes contra sus topes, y las últimas preguntas.
+ */
+const usd = n => `${Number(n || 0).toFixed(2).replace('.', ',')} US$`;
+const seg = ms => `${(Number(ms || 0) / 1000).toFixed(1).replace('.', ',')} s`;
+function ClaudeDelFrente({ claude, cambiar }) {
+    const a = claude.ajustes;
+    const ESTADO = { respondida: 'respondida', rechazada: 'Claude no respondió', cortada: 'cortada', error: 'error', en_curso: 'sin terminar' };
+    return (
+        <>
+            <p className="preguntar-ref-titulo">Claude</p>
+            {!a ? <p className="preguntar-tenue">{claude.motivo}</p> : <>
+                <p className="preguntar-tenue">Solo el administrador de la obra. Si la gramática no entiende una frase, o es abierta («qué está mal»), se pregunta a {claude.modelo}. Claude no calcula: pide fichas que se ejecutan en el visor.</p>
+                {!claude.servidor && <p className="pref-error">{claude.motivo}</p>}
+                <div className="pref-alta">
+                    <label><input type="checkbox" checked={a.encendido} onChange={e => cambiar?.({ encendido: e.target.checked })} /> Encendido en este frente</label>
+                    <label>Effort <select value={a.effort} onChange={e => cambiar?.({ effort: e.target.value })}>
+                        <option value="low">low</option><option value="medium">medium</option><option value="high">high</option>
+                    </select></label>
+                </div>
+                {claude.error && <p className="pref-error">{claude.error}</p>}
+                <p className="preguntar-tenue">Hoy: {usd(claude.hoy?.usd)} de {usd(a.tope_dia_usd)} · {claude.hoy?.preguntas ?? 0} de {a.tope_preguntas_dia} preguntas. Este mes: {usd(claude.mes?.usd)} en {claude.mes?.preguntas ?? 0} preguntas.</p>
+                <p className="preguntar-tenue">Por pregunta: hasta {usd(a.tope_pregunta_usd)}, {claude.topes_fijos?.vueltas} consultas y {claude.topes_fijos?.segundos} s.</p>
+                {claude.ultimas?.length > 0 && (
+                    <details className="pref-versiones">
+                        <summary>Últimas preguntas ({claude.ultimas.length})</summary>
+                        <ul>{claude.ultimas.map(u => (
+                            <li key={u.id}><span>«{u.frase}» · {u.quien || '—'} · {ESTADO[u.estado] || u.estado}{u.motivo ? ` (${u.motivo})` : ''}</span>
+                                <span className="preguntar-tenue">{u.effort} · {u.vueltas} {u.vueltas === 1 ? 'llamada' : 'llamadas'} · {usd(u.costo_usd)} · Claude {seg(u.ms_claude)} + fichas {seg(u.ms_fichas)}</span></li>
+                        ))}</ul>
+                    </details>
+                )}
+            </>}
+        </>
     );
 }
 

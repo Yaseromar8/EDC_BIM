@@ -4,6 +4,9 @@
 // va arriba, en grande, con botones (es una categoría → se guarda como sinónimo del frente; responder sin ella). Lo
 // que no se calcula (interferencias, geometría, normas) se dice. Las columnas que faltan se bajan solo de los modelos
 // que hacen falta, con avance, y la caja NUNCA se bloquea.
+// CLAUDE (11-dic-2026, docs/visor/92): si la gramática no entiende la frase, o la frase es abierta («qué está mal»), y
+// el administrador de la obra lo tiene encendido, la pregunta va a Claude (lib/preguntar/conClaude.js). Claude no
+// calcula: pide fichas que se ejecutan aquí. La respuesta dice que es de Claude, cuánto costó y cuánto tardó.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { crearVocabulario, entender, continuar } from '../lib/preguntar/entender.js';
@@ -12,6 +15,7 @@ import { GRAMATICA, RELLENO } from '../lib/preguntar/sinonimos.js';
 import { columnasQuePide, contextoDelFrente, descripcionDelIntento, filtroBase, responder, responderSeleccion, valoresDelFrente } from '../lib/preguntar/responder.js';
 import { leer, guardar, anotarNoEntendida, quitarNoEntendida, aprendidaDe, aprender, olvidar, cambiarFrase } from '../lib/preguntar/almacenDelFrente.js';
 import { leerDelEquipo, guardarEnEquipo, restaurarEnEquipo, anotarEnEquipo, quitarDelEquipo, frasesQuitadas, pendientesDeSubir } from '../lib/preguntar/servidorDelFrente.js';
+import { preguntarAClaude, leerEstadoDeClaude, guardarAjustesDeClaude, esAbierta, etiquetaDeClaude } from '../lib/preguntar/conClaude.js';
 import { pedirPlanilla } from '../utils/planillaServidor';
 import PreguntarReferencias from './PreguntarReferencias.jsx';
 import { asegurarColumnas, columnasSinBajar, estrechoDelInventario, modelosQueFaltan } from '../lib/inventarioPorModelo.js';
@@ -234,6 +238,16 @@ function filasSeleccionadas(filas) {
     return sel.size ? filas.filter(f => sel.has(`${urnSegura(f.source_urn || f.model_urn)}|${f.external_id}`)) : [];
 }
 
+/** Oculta en el visor los elementos de estas claves. */
+function ocultarEnVisor(filas, claves) {
+    const viewer = window.__mainViewer || window.NOP_VIEWER;
+    const set = new Set(claves);
+    for (const it of itemsDelVisor(filas.filter(f => set.has(inventoryRowKey(f))))) {
+        const m = viewer?.getAllModels().find(x => urnSegura(x.getData()?.urn) === urnSegura(it.urn));
+        if (m) viewer.hide(it.dbIds, m);
+    }
+}
+
 const PreguntarPanel = ({ models = [], onClose = null }) => {
     const [texto, setTexto] = useState('');
     const [historial, setHistorial] = useState([]);   // [{id, pregunta, intento, respuesta, ms, avance, op}]
@@ -292,6 +306,20 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
         setEquipo({ modo: 'navegador', aviso: '', puedeEditar: true, versiones: {}, error: '', pendientes: [] });
         if (frente) recargarDelEquipo();
     }, [frente, recargarDelEquipo]);
+    // Claude (docs/visor/92): ¿puede este usuario preguntarle en este frente? Solo el administrador, con Claude encendido.
+    const [claude, setClaude] = useState({ disponible: false, motivo: '', admin: false });
+    const claudeRef = useRef(claude);
+    claudeRef.current = claude;
+    const recargarClaude = useCallback(async () => {
+        const f = frente;
+        const e = await leerEstadoDeClaude(pedirPlanilla, f);
+        if (f === frenteRef.current) setClaude(e);
+    }, [frente]);
+    useEffect(() => { setClaude({ disponible: false, motivo: '', admin: false }); if (frente) recargarClaude(); }, [frente, recargarClaude]);
+    const cambiarClaude = useCallback(async ajustes => {
+        const r = await guardarAjustesDeClaude(pedirPlanilla, frente, ajustes);
+        if (r.ok) setClaude(r); else setClaude(c => ({ ...c, error: r.error }));
+    }, [frente]);
     /** Guarda un tipo: en el servidor si el frente es del equipo (y si falla, se dice y se vuelve a leer); si no, aquí. */
     const persistir = useCallback(async (tipo, valor) => {
         if (equipoRef.current.modo !== 'equipo') { guardar(tipo, frente, valor); return; }
@@ -366,7 +394,12 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
             return;
         }
         let intento = null, respuesta, deAprendida = null, aprendidaQueNoVale = null;
-        try {
+        // CLAUDE: lo que la gramática no entiende, o una frase abierta (esta va DIRECTA, sin que la gramática aísle ni
+        // pinte nada antes). Lo que el usuario ya corrigió (sin una palabra, con una columna elegida, con un sinónimo
+        // nuevo) se queda en la gramática; «Responder sin Claude» también.
+        const corregida = op.ignorar?.length || op.ajustar || op.vocab || op.sinClaude;
+        const directaAClaude = claudeRef.current.disponible && !corregida && esAbierta(frase);
+        if (!directaAClaude) try {
             if (!vocabRef.current && !op.vocab) await listo.current;
             const v = op.vocab || vocabRef.current || crearVocabulario({ ...valoresDelFrente(filas, ctx), columnas: claves, sinonimos });
             // Una frase aprendida en este frente (Parte 3, doc 91) responde con su ficha, validada contra el frente de hoy.
@@ -434,13 +467,8 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
                 if (respuesta.tipo === 'cifra') { respuesta.ficha = ficha; ultimo.current = intento; }
                 if (respuesta.tipo === 'cifra' && respuesta.pintar) await pintarEnVisor(filas, respuesta.pintar);
                 if (respuesta.tipo === 'cifra' && respuesta.claves?.length) {
-                    if (intento.accion === 'ocultar' || intento.tambien?.includes('ocultar')) {
-                        const set = new Set(respuesta.claves);
-                        for (const it of itemsDelVisor(filas.filter(f => set.has(inventoryRowKey(f))))) {
-                            const m = viewer?.getAllModels().find(x => urnSegura(x.getData()?.urn) === urnSegura(it.urn));
-                            if (m) viewer.hide(it.dbIds, m);
-                        }
-                    } else if (respuesta.aislar) aislar(respuesta.claves);
+                    if (intento.accion === 'ocultar' || intento.tambien?.includes('ocultar')) ocultarEnVisor(filas, respuesta.claves);
+                    else if (respuesta.aislar) aislar(respuesta.claves);
                 }
             }
             if (limpio && (intento.accion === 'planta' || intento.tambien?.includes('planta'))) {
@@ -450,18 +478,44 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
         } catch (err) {
             respuesta = { tipo: 'aviso', texto: `No pude responder: ${err?.message || err}` };
         }
+        if (directaAClaude || (claudeRef.current.disponible && !corregida && !deAprendida && respuesta?.tipo === 'duda')) {
+            const gramatica = respuesta || null;
+            try {
+                if (!vocabRef.current) await listo.current;
+                let caja;
+                const hayVisor = !!(window.__mainViewer || window.NOP_VIEWER);
+                const frenteClaude = {
+                    filas, ctx, vocab: vocabRef.current || crearVocabulario({ ...valoresDelFrente(filas, ctx), columnas: claves, sinonimos }),
+                    op: { cajaDe: hayVisor ? (f => (caja === undefined ? (caja = crearCajaDe()) : caja)?.(f) ?? null) : null, catalogoDe: catalogoDeFilas(filas) },
+                    leerColumnas: (columnas, soloFilas) => leerColumnasConTope(filas, columnas, {
+                        soloFilas, alAvanzar: (h, t) => t && poner({ avance: `Leyendo ${columnas.length <= 3 ? columnas.map(nombreCorto).join(', ') : `${columnas.length} columnas`}: ${h} de ${t} ${t === 1 ? 'modelo' : 'modelos'}…` }),
+                    }),
+                };
+                const c = await preguntarAClaude({ pedir: pedirPlanilla, scope: frente, frase, frente: frenteClaude, alAvanzar: a => poner({ avance: a }) });
+                if (c.tipo === 'claude') {
+                    respuesta = { ...c, gramatica };
+                    const vis = c.visible;
+                    if (vis?.pintar) await pintarEnVisor(filas, vis.pintar);
+                    if (vis?.claves?.length) { if (vis.ver === 'ocultar') ocultarEnVisor(filas, vis.claves); else if (vis.ver === 'aislar') aislar(vis.claves); }
+                } else respuesta = { tipo: 'aviso', texto: `Claude: ${c.texto}`, gramatica };
+            } catch (err) {
+                respuesta = { tipo: 'aviso', texto: `No pude preguntar a Claude: ${err?.message || err}`, gramatica };
+            }
+            recargarClaude();   // el gasto de hoy
+        }
         const notaAprendida = deAprendida ? `Frase aprendida en este frente${deAprendida.como ? `, enseñada como «${deAprendida.como}»` : ''}.`
             : aprendidaQueNoVale ? `La frase aprendida ya no vale en este frente (${aprendidaQueNoVale.join(' ')}); se entendió de nuevo.` : '';
         if (notaAprendida && respuesta?.cabeza) respuesta = { ...respuesta, notas: [notaAprendida, ...(respuesta.notas || [])], texto: `${respuesta.texto} ${notaAprendida}` };
         // «No entendí»: se anota por frente para enseñarla luego (Referencias).
-        if (respuesta?.tipo === 'duda' && respuesta.dudas?.length) {
-            const dudas = respuesta.dudas.map(d => d.escrito);
+        const deGramatica = respuesta?.gramatica || respuesta;   // si respondió Claude, la frase sigue sin entenderse aquí
+        if (deGramatica?.tipo === 'duda' && deGramatica.dudas?.length) {
+            const dudas = deGramatica.dudas.map(d => d.escrito);
             if (equipoRef.current.modo === 'equipo') { setNoEntendidas(l => anotarNoEntendida(l, frase, dudas)); anotarEnEquipo(pedirPlanilla, frente, frase, dudas); }
             else setNoEntendidas(l => { const n = anotarNoEntendida(l, frase, dudas); guardar('noEntendidas', frente, n); return n; });
         }
         poner({ intento, respuesta, avance: null, ms: Math.round(performance.now() - t0), aprendida: !!deAprendida });
         bajar();
-    }, [filas, ctx, claves, sinonimos, aislar, bajar, frente]);
+    }, [filas, ctx, claves, sinonimos, aislar, bajar, frente, recargarClaude]);
 
     // Lo que se edita en «Referencias» (y «Recordar» en una respuesta): se guarda por frente.
     const quitarNoEntendidas = useCallback(nueva => {
@@ -588,13 +642,16 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
             {pestana === 'referencias' && (
                 <PreguntarReferencias frente={frente} categorias={vocab?.categorias || []} columnas={claves} estandar={estandar} sinonimos={sinonimos}
                     noEntendidas={noEntendidas} aprendidas={aprendidas} alCambiar={alCambiar} ensenar={ensenar} equipo={equipo}
+                    claude={claude} cambiarClaude={cambiarClaude}
                     preguntar={f => { setPestana('conversacion'); preguntar(f); }} />
             )}
             {pestana === 'conversacion' && <>
             <div className="preguntar-lista" ref={lista}>
                 {!historial.length && (
                     <div className="preguntar-vacio">
-                        <p>Pregunta por lo que está cargado. Sin IA: cada cifra sale de las mismas filas que la Planilla. Si una palabra no se entiende, no hay cifra: se pregunta.</p>
+                        <p>{claude.disponible
+                            ? 'Pregunta por lo que está cargado. Cada cifra sale de las mismas filas que la Planilla. Lo que no entiendo, o una pregunta abierta («qué está mal»), se lo pregunto a Claude, y te digo cuánto costó.'
+                            : 'Pregunta por lo que está cargado. Sin IA: cada cifra sale de las mismas filas que la Planilla. Si una palabra no se entiende, no hay cifra: se pregunta.'}</p>
                         {SUGERENCIAS.map(s => <button key={s} className="preguntar-sugerencia" onClick={() => preguntar(s)}><span aria-hidden="true">↪</span>{s}</button>)}
                     </div>
                 )}
@@ -605,7 +662,9 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
                         <div key={h.id} className="preguntar-turno">
                             <div className="preguntar-pregunta">{h.pregunta}{h.op?.ignorar?.length ? <span className="preguntar-tenue"> (sin {h.op.ignorar.map(x => `«${x}»`).join(' ')})</span> : null}</div>
                             {!r && <div className="preguntar-avance"><LogoTrazo className="preguntar-trazo" alto={14} grosor={34} modo="bucle" velocidad={1.1} />{h.avance}</div>}
-                            {r && (
+                            {r?.tipo === 'claude' && <RespuestaDeClaude r={r} aislar={aislar} verEnPlanilla={verEnPlanilla}
+                                sinClaude={() => preguntar(h.pregunta, { sinClaude: true })} />}
+                            {r && r.tipo !== 'claude' && (
                                 <div className={`preguntar-respuesta preguntar-${r.tipo}`}>
                                     {problema && <div className="preguntar-problema">{conPastillas(r.texto)}</div>}
                                     {!problema && r.cabeza && <div className="preguntar-cifra">{conCifra(r.cabeza)}</div>}
@@ -673,6 +732,42 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
         </div>
     );
 };
+
+/** Una respuesta de Claude: su texto, quién respondió y cuánto costó, y las fichas que usó (cada una se puede copiar y
+ *  repetir sin Claude). Si Claude se negó o se cortó, se dice arriba, como un problema. */
+function RespuestaDeClaude({ r, aislar, verEnPlanilla, sinClaude }) {
+    const problema = r.estado !== 'respondida';
+    const fichas = r.pasos.filter(p => p.herramienta === 'consultar_modelo');
+    return (
+        <div className={`preguntar-respuesta preguntar-claude${problema ? ' preguntar-duda' : ''}`}>
+            {problema
+                ? <div className="preguntar-problema preguntar-claude-texto">{r.texto}</div>
+                : <div className="preguntar-cifra preguntar-claude-texto">{r.texto}</div>}
+            <p className="preguntar-tenue">{etiquetaDeClaude(r)}</p>
+            <div className="preguntar-acciones">
+                {r.visible?.claves?.length > 0 && <button onClick={() => aislar(r.visible.claves)}>Aislar</button>}
+                {r.visible?.claves?.length > 0 && <button onClick={() => verEnPlanilla(r.visible.claves)}>Ver en la Planilla</button>}
+                <button title="Lo que entiende la gramática, sin gastar" onClick={sinClaude}>Responder sin Claude</button>
+            </div>
+            {r.pasos.length > 0 && (
+                <details className="preguntar-como">
+                    <summary>Cómo lo calculé · {fichas.length === 1 ? '1 consulta' : `${fichas.length} consultas`}</summary>
+                    <div>Claude no calcula: cada cifra sale de una ficha, ejecutada aquí con las mismas filas que la Planilla.</div>
+                    {r.pasos.map((p, i) => (
+                        <div key={i} className="preguntar-ficha">
+                            <span>Vuelta {p.vuelta} · {p.herramienta === 'buscar_columnas' ? `buscar columnas «${p.entrada?.texto ?? ''}»: ${p.resumen ?? p.error}` : 'consulta (fichas)'}</span>
+                            {p.herramienta === 'consultar_modelo' && <button onClick={() => navigator.clipboard?.writeText(JSON.stringify(p.entrada?.pasos, null, 2))} title="Copiar las fichas" aria-label="Copiar las fichas"><IconoCopiar /></button>}
+                            {p.error && p.herramienta === 'consultar_modelo' && <pre>{p.error}</pre>}
+                            {(p.pasos || []).map(x => <pre key={x.nombre}>{`[${x.nombre}] ${x.ok ? x.cifra : `sin cifra: ${(x.motivos || []).join(' ')}`}`}</pre>)}
+                            {p.herramienta === 'consultar_modelo' && <pre>{JSON.stringify(p.entrada?.pasos, null, 1)}</pre>}
+                        </div>
+                    ))}
+                    <div>Tokens: {r.tokens.entrada ?? 0} de entrada, {r.tokens.cache_leida ?? 0} de caché leída, {r.tokens.cache_escrita ?? 0} de caché escrita, {r.tokens.salida ?? 0} de salida · {r.vueltas} {r.vueltas === 1 ? 'llamada' : 'llamadas'} · total {tiempo(r.msTotal)}.</div>
+                </details>
+            )}
+        </div>
+    );
+}
 
 const CSS = `
 .preguntar-lateral { position: fixed; top: 48px; right: 0; bottom: 0; width: 360px; z-index: 45; background: #ffffff;
@@ -748,6 +843,7 @@ body.preguntar-abierto .viewcubeWrapper { right: 359px !important; }
 .preguntar-como summary:hover { color: #30302e; }
 .preguntar-como div { padding: 4px 0 0 12px; }
 .preguntar-select { width: 100%; height: 28px; border: 1px solid #cccac0; border-radius: 2px; font: inherit; }
+.preguntar-claude-texto { white-space: pre-wrap; }
 .preguntar-preparando { padding: 6px 16px; color: #72706b; font-size: 12px; border-top: 1px solid #f1f0e8; }
 .preguntar-caja { position: relative; padding: 10px 16px 14px; border-top: 1px solid #e8e6dc; }
 .preguntar-caja textarea { display: block; width: 100%; box-sizing: border-box; resize: none; min-height: 52px; padding: 8px 40px 8px 10px; border: 1px solid #cccac0;

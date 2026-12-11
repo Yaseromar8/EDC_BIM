@@ -1,7 +1,7 @@
-// PREGUNTAR · la HERRAMIENTA para un modelo de lenguaje (10-dic-2026, docs/visor/91 §5, Parte 4). PREPARADA, NO
-// CONECTADA: aquí no se llama a ninguna API ni hay ninguna clave. El día que se conecte Claude, su único trabajo será
-// traducir la pregunta a fichas y encadenarlas; TODA cifra la da esta herramienta, con el mismo código que la caja de
-// Preguntar y la Planilla.
+// PREGUNTAR · la HERRAMIENTA para un modelo de lenguaje (10-dic-2026, docs/visor/91 §5, Parte 4). Aquí no se llama a
+// ninguna API ni hay ninguna clave: la usa conClaude.js (docs/visor/92), que habla con el backend. El único trabajo de
+// Claude es traducir la pregunta a fichas y encadenarlas; TODA cifra la da esta herramienta, con el mismo código que la
+// caja de Preguntar y la Planilla.
 //
 // · ejecutarPasos: una ficha o varias encadenadas. Cada paso tiene un NOMBRE; un paso usa el resultado de otro con el
 //   filtro { tipo: 'elementos', de: '<nombre>' }. Devuelve un RESUMEN (cifra, notas, tabla recortada, cuántos
@@ -34,13 +34,14 @@ export function huellaDeTexto(t) {
 /**
  * Ejecuta los pasos en orden. `frente`: { filas, ctx, vocab, op } (op: cajaDe, catalogoDe, como en responder).
  * @param {{nombre:string, ficha:object}[]} pasos
- * @returns {{ ok:boolean, pasos: object[], claves: Map<string,string[]> }}   `claves` es para el panel (aislar), no para el modelo
+ * @returns {{ ok:boolean, pasos: object[], claves: Map<string,string[]>, pinturas: Map<string,object> }}
+ *   `claves` y `pinturas` son para el panel (aislar, pintar), no para el modelo
  */
 export function ejecutarPasos(pasos, { filas, ctx, vocab, op = {} }) {
-    const claves = new Map();
+    const claves = new Map(), pinturas = new Map();
     const resultados = [];
-    if (!Array.isArray(pasos) || !pasos.length) return { ok: false, pasos: [{ ok: false, motivos: ['«pasos» tiene que ser una lista con al menos un paso.'] }], claves };
-    if (pasos.length > MAX_PASOS) return { ok: false, pasos: [{ ok: false, motivos: [`Como mucho ${MAX_PASOS} pasos por pregunta.`] }], claves };
+    if (!Array.isArray(pasos) || !pasos.length) return { ok: false, pasos: [{ ok: false, motivos: ['«pasos» tiene que ser una lista con al menos un paso.'] }], claves, pinturas };
+    if (pasos.length > MAX_PASOS) return { ok: false, pasos: [{ ok: false, motivos: [`Como mucho ${MAX_PASOS} pasos por pregunta.`] }], claves, pinturas };
     const nombres = new Set();
     for (const [n, paso] of pasos.entries()) {
         const nombre = paso?.nombre;
@@ -68,6 +69,7 @@ export function ejecutarPasos(pasos, { filas, ctx, vocab, op = {} }) {
         const r = responder({ ...v.intento, frase: nombre }, filas, ctx, op);
         if (r.tipo !== 'cifra') { fuera(r.texto); continue; }
         claves.set(nombre, r.claves || []);
+        if (r.pintar) pinturas.set(nombre, r.pintar);
         resultados.push({
             nombre, ok: true, cifra: r.cabeza ?? r.texto, notas: r.notas || [], entendi: r.entendi, elementos: (r.claves || []).length,
             ...(r.tabla ? { tabla: { columnas: r.tabla.columnas, filas: r.tabla.filas.slice(0, MAX_FILAS_DE_TABLA).map(f => f.celdas),
@@ -75,7 +77,7 @@ export function ejecutarPasos(pasos, { filas, ctx, vocab, op = {} }) {
             ...(v.ficha.ver ? { ver: v.ficha.ver } : {}), ...(r.pintar ? { pintar: true } : {}),
         });
     }
-    return { ok: resultados.every(r => r.ok), pasos: resultados, claves };
+    return { ok: resultados.every(r => r.ok), pasos: resultados, claves, pinturas };
 }
 
 /**
@@ -135,7 +137,7 @@ const descripcion = [
     `FICHA v1. accion: ${ACCIONES.join(' | ')}. ver: aislar | ocultar. pintar: { color } | { porGrupo: true }.`,
     `filtros (todos a la vez; cada uno admite negado y, con porcentaje, enTotal): ${Object.entries(CAMPOS_DE_FILTRO).map(([t, c]) => `${t}{${c.join(',')}}`).join(' ')}.`,
     `medida: { medida: volumen|area|longitud|peso } | { columna }. agrupar: ${GRUPOS.join(' | ')} | { columna }. contarGrupos: bool.`,
-    'ordenar: { dir: desc|asc, objetivo: grupos|elementos, limite? }. porcentaje: bool. sinRepetidos: bool (cuenta y suma cada elemento de Revit una vez aunque est� en dos modelos).',
+    'ordenar: { dir: desc|asc, objetivo: grupos|elementos, limite? }. porcentaje: bool. sinRepetidos: bool (cuenta y suma cada elemento de Revit una vez aunque esté en dos modelos).',
     `revision: { tipo: ${REVISIONES.join(' | ')} } («vacio» lleva columna; «estandar» admite cumplen: true).`,
     `columna: una clave «Grupo::Nombre» del frente, un nombre común o una virtual (${VIRTUALES.join(', ')}). Colores: ${COLORES.map(c => c[0]).join(', ')} o #RRGGBB.`,
     'Si un paso no vale, se dice por qué y no hay cifra: corrige la ficha, no inventes el número.',
