@@ -10,6 +10,7 @@ import io
 import json
 import os
 import threading
+import time
 from collections import OrderedDict
 
 from flask import Response, current_app, g, jsonify, request
@@ -762,6 +763,24 @@ def _nombre_guardado(scope, linaje, etiqueta):
     return "%s/%s/%s.gz" % (_PREFIJO_VISTAS, carpeta, etiqueta.strip('"'))
 
 
+# Si GCS falla (p. ej. 403 por la facturación del proyecto, 10-dic-2026), no se insiste: durante la pausa no se le
+# pregunta y las columnas se sirven como sin GCS. Sin esto, cada modelo se construía, no se guardaba y se volvía a
+# construir en cada pregunta, cargando la base sin terminar nunca.
+_PAUSA_ALMACEN_S = float(os.getenv("INVENTORY_PAUSA_ALMACEN_S", "300"))
+_almacen_pausado_hasta = 0.0
+
+
+def _pausar_almacen():
+    global _almacen_pausado_hasta
+    if not _almacen_en_pausa():
+        print("[inventario] almacén con fallos: %d s sin usarlo" % _PAUSA_ALMACEN_S)
+    _almacen_pausado_hasta = time.monotonic() + _PAUSA_ALMACEN_S
+
+
+def _almacen_en_pausa():
+    return time.monotonic() < _almacen_pausado_hasta
+
+
 def _bucket_de_vistas():
     nombre = os.environ.get("GCS_BUCKET_NAME")
     if not nombre or nombre == "TU_BUCKET_AQUI":
@@ -774,7 +793,7 @@ def _almacen_leer(nombre):
     """Los bytes guardados, o None (no está, o no hay GCS, o falló: se construye)."""
     try:
         bucket = _bucket_de_vistas()
-        if bucket is None:
+        if bucket is None or _almacen_en_pausa():
             return None
         from google.cloud.exceptions import NotFound
         try:
@@ -783,13 +802,14 @@ def _almacen_leer(nombre):
             return None
     except Exception as exc:
         print("[inventario] vista guardada no leída (%s): %s" % (nombre, str(exc)[:120]))
+        _pausar_almacen()
         return None
 
 
 def _almacen_guardar(nombre, datos):
     try:
         bucket = _bucket_de_vistas()
-        if bucket is None:
+        if bucket is None or _almacen_en_pausa():
             return False
         from gcs_manager import CACHE_INMUTABLE
         blob = bucket.blob(nombre)
@@ -798,6 +818,7 @@ def _almacen_guardar(nombre, datos):
         return True
     except Exception as exc:
         print("[inventario] vista no guardada (%s): %s" % (nombre, str(exc)[:120]))
+        _pausar_almacen()
         return False
 
 
@@ -952,6 +973,7 @@ def _subir_columnas(scope, linaje, huella, columnas, en_segundo_plano=True):
                 _cache_put(("columnas-listas", scope, linaje), huella, b"1")
             else:
                 print("[inventario] columnas de %s no guardadas enteras: se prepararán de nuevo" % linaje[-12:])
+                _pausar_almacen()
         except Exception as exc:
             print("[inventario] columnas no guardadas (%s): %s" % (linaje[-12:], str(exc)[:120]))
         finally:
@@ -1020,7 +1042,7 @@ def _columnas_de_pieza(scope, pieza, claves):
     presentes = [k for k in claves if k in tiene]
     if not presentes:
         return None
-    if _bucket_de_vistas() is None:
+    if _bucket_de_vistas() is None or _almacen_en_pausa():     # sin GCS, o GCS fallando: como antes, por modelo
         return gzip.decompress(_vista_en_cache(scope, linaje, pieza, "columnas", presentes)).splitlines()
 
     def leer_todas():

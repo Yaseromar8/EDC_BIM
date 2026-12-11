@@ -6,7 +6,7 @@ Lo que no puede pasar:
   * que la petición del frente se salte una guardia de la pieza (alcance, frente único, lectura parcial, claves);
   * que un modelo que no responde o falla deje la respuesta colgada o se dé por servido: va en `faltan`;
   * que se lea la base más de una vez por versión de modelo, o que una marca sin fichero dé una columna a medias;
-  * que sin GCS deje de funcionar.
+  * que sin GCS deje de funcionar, o que con GCS fallando se reconstruya cada modelo en cada pregunta.
 """
 import gzip
 import json
@@ -260,3 +260,60 @@ def test_si_solo_faltan_las_columnas_se_preparan_sin_rehacer_base(rutas, almacen
     assert ih.preparar_vistas(FRENTE, LA) is True
     assert almacen[ih._nombre_guardado(FRENTE, LA, ih._etiqueta_de_vista('hA', 'base'))] == b'ya'
     assert len(limpio) == 1 and any('.columnas.v' in n for n in almacen)
+
+
+# ── Si GCS falla, no se insiste (10-dic-2026: 403 por la facturación del proyecto) ─────────────────────────────────
+
+@pytest.fixture
+def sin_pausa(monkeypatch):
+    monkeypatch.setattr(ih, '_almacen_pausado_hasta', 0.0)
+
+
+def test_si_gcs_no_guarda_no_se_reconstruye_en_cada_pregunta(rutas, almacen, limpio, sin_pausa, monkeypatch):
+    monkeypatch.setattr(ih, '_almacen_guardar', lambda nombre, datos: False)      # GCS rechaza todo
+    _, cabecera, por_modelo = _frente(['Elemento::Marca'])
+    assert cabecera['faltan'] == [] and ih._almacen_en_pausa()
+    lecturas = len(limpio)
+    for _ in range(3):                                   # antes: cada pregunta volvía a construir el modelo entero
+        _, cabecera, por_modelo = _frente(['Elemento::Marca'])
+        assert cabecera['faltan'] == []
+    assert len(limpio) <= lecturas + 2                   # a lo sumo una lectura por modelo, por el camino de siempre
+    assert _como_mapa(por_modelo[LA]) == _como_mapa(_de_la_pieza(LA, 'hA', ['Elemento::Marca']))
+
+
+def test_al_acabar_la_pausa_se_vuelve_a_usar_gcs(rutas, almacen, limpio, sin_pausa, monkeypatch):
+    monkeypatch.setattr(ih, '_almacen_pausado_hasta', time.monotonic() - 1)        # la pausa ya pasó
+    _, cabecera, _ = _frente(['Elemento::Marca'])
+    assert cabecera['faltan'] == [] and not ih._almacen_en_pausa()
+    assert any('.columnas.v%d' % cp.VERSION in n for n in almacen)                 # preparado y guardado
+
+
+def test_un_403_pausa_el_almacen_y_no_se_le_vuelve_a_preguntar(sin_pausa, monkeypatch):
+    llamadas = []
+    mios = {'x.gz', 'y.gz', 'z.gz'}          # algún hilo de una prueba anterior puede seguir leyendo otros nombres
+
+    class Blob:
+        cache_control = None
+
+        def __init__(self, nombre):
+            self.nombre = nombre
+
+        def download_as_bytes(self):
+            if self.nombre in mios:
+                llamadas.append('leer')
+            raise RuntimeError('403 GET … billing account … delinquent')
+
+        def upload_from_string(self, datos, content_type=None):
+            if self.nombre in mios:
+                llamadas.append('guardar')
+            raise RuntimeError('403 POST … billing account … delinquent')
+
+    class Bucket:
+        def blob(self, nombre):
+            return Blob(nombre)
+    monkeypatch.setattr(ih, '_bucket_de_vistas', lambda: Bucket())
+    assert ih._almacen_leer('x.gz') is None and ih._almacen_en_pausa()
+    assert ih._almacen_leer('y.gz') is None and ih._almacen_guardar('y.gz', b'1') is False
+    assert llamadas == ['leer']                          # durante la pausa no se llama a GCS
+    monkeypatch.setattr(ih, '_almacen_pausado_hasta', 0.0)
+    assert ih._almacen_guardar('z.gz', b'1') is False and llamadas == ['leer', 'guardar'] and ih._almacen_en_pausa()
