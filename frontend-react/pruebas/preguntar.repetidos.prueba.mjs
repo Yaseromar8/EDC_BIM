@@ -125,9 +125,11 @@ for (const [cat, palabra] of Object.entries(CATS)) {
     const r = responder(entender('elementos duplicados por modelo', vocab), filas, ctx, { cajaDe });
     caso('«elementos duplicados por modelo» es la revisión de duplicados', r.entendi?.startsWith('Revisar · duplicados'), r.entendi);
     caso('«elementos duplicados por modelo»: la tabla va por MODELO, no por disciplina', r.tabla?.columnas[0] === 'Modelo' && r.tabla.filas.some(x => x.celdas[0] === 'PQT8-TAL-SEC1-XX-M3-ST-0002'), JSON.stringify(r.tabla?.columnas));
-    const s = responder(entender('elementos repetidos', vocab), filas, ctx, { cajaDe });
-    caso('«elementos repetidos» sigue siendo duplicados', s.entendi?.startsWith('Revisar · duplicados'), s.entendi);
-    caso('...y avisa de los repetidos entre modelos', s.notas.some(n => n.includes(`${copias.length.toLocaleString('es-PE')} copias están repetidas entre modelos`)), s.notas.join(' | '));
+    // 11-dic-2026 (docs/visor/93): «repetidos» a secas es «en dos modelos», como en «sin repetidos»; «duplicados», en el mismo.
+    const rep = responder(entender('elementos repetidos', vocab), filas, ctx, { cajaDe });
+    caso('«elementos repetidos» = en dos modelos, y dice cómo pedir los otros', rep.entendi?.startsWith('Revisar · repetidos entre modelos') && rep.notas.some(n => n.includes('«duplicados»')), rep.entendi);
+    const s = responder(entender('elementos duplicados', vocab), filas, ctx, { cajaDe });
+    caso('«elementos duplicados» avisa de los repetidos entre modelos', s.notas.some(n => n.includes(`${copias.length.toLocaleString('es-PE')} copias están repetidas entre modelos`)), s.notas.join(' | '));
     const sin = responder(entender('elementos duplicados', vocab), filas, ctx, { cajaDe });
     caso('«elementos duplicados» sin agrupar: por disciplina y categoría, como antes', sin.tabla?.columnas.slice(0, 2).join() === 'Disciplina,Categoría', JSON.stringify(sin.tabla?.columnas));
 }

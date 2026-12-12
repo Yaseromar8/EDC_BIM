@@ -3,15 +3,18 @@
 // Claude no ve las filas ni calcula: el backend le pasa la frase y el resumen del frente, Claude pide FICHAS, y este
 // módulo las ejecuta AQUÍ con ejecutarPasos / buscarColumnas (el mismo código que la caja de Preguntar y la Planilla).
 // Lo que vuelve al backend es el resumen de cada paso (cifra, notas, tabla recortada), nunca la lista de elementos.
-// Con eso Claude escribe la respuesta. Al final, el panel aísla, oculta o pinta lo que pidió el último paso que lo lleve.
+// Con eso Claude escribe la respuesta. Al final, el panel hace en el visor TODO lo que pidieron los pasos, en orden.
+// Con la pregunta van también LA PANTALLA y las últimas preguntas (pantalla.js); y antes de enseñar la respuesta, cada
+// cifra y cada «no hay» se comprueban (comprobar.js): lo que no cuadra vuelve a Claude una vez (docs/visor/93).
 //
 // Sin React ni red: `pedir(metodo, ruta, cuerpo)` → { ok, status, json } y `leerColumnas(columnas, soloFilas)` →
 // { faltan, motivo } los pone el panel. El tiempo de Claude (lo mide el backend) y el de las fichas (lo mide este
 // módulo, con la lectura de columnas incluida) se dan POR SEPARADO.
 
 import { buscarColumnas, ejecutarPasos, HERRAMIENTAS, resumenDelVocabulario } from './herramienta.js';
-import { validarFicha } from './ficha.js';
-import { columnasQuePide, filtroBase } from './responder.js';
+import { comprobar } from './comprobar.js';
+import { accionesDeEjecuciones, lecturasDe } from './motor.js';
+import { situacionParaClaude } from './pantalla.js';
 import { normalizar } from './texto.js';
 
 export const RUTA_CLAUDE = '/api/preguntar/claude';
@@ -45,21 +48,6 @@ const ABIERTAS = ['que esta mal', 'que tiene mal', 'que hay mal', 'que falla', '
     'revisa el modelo', 'revisame el modelo', 'revisa los modelos', 'que problemas', 'que errores'];
 export const esAbierta = frase => { const t = ` ${normalizar(frase)} `; return ABIERTAS.some(a => t.includes(` ${a} `)); };
 
-/** Las columnas que hay que leer antes de ejecutar los pasos, y de qué filas (sin el filtro de pasos anteriores). */
-function lecturasDe(pasos, { ctx, vocab }) {
-    const lecturas = [];
-    for (const p of Array.isArray(pasos) ? pasos : []) {
-        const ficha = p?.ficha;
-        if (!ficha || typeof ficha !== 'object') continue;
-        const sinCadena = Array.isArray(ficha.filtros) ? { ...ficha, filtros: ficha.filtros.filter(f => !(f && f.tipo === 'elementos' && f.de !== undefined)) } : ficha;
-        const v = validarFicha(sinCadena, { ctx, vocab });
-        if (!v.ok) continue;
-        const columnas = columnasQuePide(v.intento, ctx);
-        if (columnas.length) lecturas.push({ columnas, soloFilas: filtroBase(v.intento, ctx) });
-    }
-    return lecturas;
-}
-
 const nombreCorto = k => String(k).split('::').pop();
 
 /** Recorta el resumen si pasa del tamaño que admite el backend: primero las tablas, luego las notas. */
@@ -76,8 +64,8 @@ function contenidoDe(objeto) {
  * Ejecuta un pedido de Claude. → { resultado: {tool_use_id, contenido, error?}, paso: lo que se enseña en «Cómo lo
  * calculé», ejecucion? (claves y pinturas, para el panel) }
  */
-export async function ejecutarPedido(pedido, frente) {
-    const { filas, ctx, vocab, op, leerColumnas } = frente;
+export async function ejecutarPedido(pedido, frente, { previos = null, frase = '' } = {}) {
+    const { filas, ctx, vocab, op, leerColumnas, fuente } = frente;
     const malo = texto => ({ resultado: { tool_use_id: pedido.id, contenido: texto, error: true }, paso: { herramienta: pedido.nombre, entrada: pedido.entrada, error: texto } });
     if (pedido.nombre === 'buscar_columnas') {
         const texto = pedido.entrada?.texto;
@@ -97,7 +85,7 @@ export async function ejecutarPedido(pedido, frente) {
             }
         }
     }
-    const ej = ejecutarPasos(pasos, { filas, ctx, vocab, op });
+    const ej = ejecutarPasos(pasos, { filas, ctx, vocab, op, previos, fuente, frase });
     const resumen = { ok: ej.ok, pasos: ej.pasos };
     return {
         resultado: { tool_use_id: pedido.id, contenido: contenidoDe(resumen), ...(ej.pasos.some(p => p.ok) ? {} : { error: true }) },
@@ -106,53 +94,102 @@ export async function ejecutarPedido(pedido, frente) {
     };
 }
 
-/** Lo que se aplica en el visor al terminar: el ÚLTIMO paso con «ver» o «pintar». */
-function loVisible(ejecuciones) {
-    for (let i = ejecuciones.length - 1; i >= 0; i--) {
-        const ej = ejecuciones[i];
-        for (let j = ej.pasos.length - 1; j >= 0; j--) {
-            const p = ej.pasos[j];
-            if (p.ok && (p.ver || p.pintar)) return { nombre: p.nombre, ver: p.ver || null, claves: ej.claves.get(p.nombre) || [], pintar: ej.pinturas?.get(p.nombre) || null };
-        }
+const citados = texto => new Set([...String(texto).matchAll(/\[([a-z0-9_]+(?:\s*,\s*[a-z0-9_]+)*)\]/g)].flatMap(m => m[1].split(/\s*,\s*/)));
+
+/**
+ * Las fichas que hay que guardar para responder esto sin Claude (Aprender, docs/visor/93 §4): los pasos que el texto
+ * cita y los que hacen algo en el visor, con los que usan por dentro. Sin citas, todos los que fueron bien.
+ * → [{ nombre, ficha | calculo }]
+ */
+export function pasosParaAprender(texto, pasos, conAcciones = new Set()) {
+    const bien = new Map();
+    for (const p of pasos) for (const x of p.pasos || []) {
+        if (!x.ok) continue;
+        const pedido = (p.entrada?.pasos || []).find(y => y?.nombre === x.nombre);
+        if (pedido) { bien.delete(x.nombre); bien.set(x.nombre, { nombre: x.nombre, ...(pedido.calculo ? { calculo: pedido.calculo } : { ficha: pedido.ficha }) }); }
     }
-    return null;
+    const cita = citados(texto);
+    let quiere = [...bien.keys()].filter(n => cita.has(n) || conAcciones.has(n));
+    if (!quiere.length) quiere = [...bien.keys()];
+    const usa = p => (p.calculo ? p.calculo.de.map(o => (typeof o === 'string' ? o : o.paso)) : (p.ficha?.filtros || []).filter(f => f?.tipo === 'elementos' && f.de && !String(f.de).startsWith('@')).map(f => f.de));
+    const todos = new Set();
+    const meter = n => { if (todos.has(n) || !bien.has(n)) return; for (const d of usa(bien.get(n))) meter(d); todos.add(n); };
+    quiere.forEach(meter);
+    return [...todos].map(n => bien.get(n));
 }
 
 /**
- * Una pregunta entera. `frente`: { filas, ctx, vocab, op, leerColumnas }. `alAvanzar(texto)`: el estado, para el panel.
- * → { tipo: 'claude', estado, motivo, texto, costoUsd, msClaude, msFichas, msTotal, consultas, modelo, effort, tokens,
- *     pasos, visible }  o  { tipo: 'aviso', texto } si el servidor no deja preguntar.
+ * Una pregunta entera. `frente`: { filas, ctx, vocab, op, leerColumnas, fuente }. `alAvanzar(texto)`: el estado.
+ * → { tipo: 'claude', estado, motivo, texto, marcas, corregida, costoUsd, msClaude, msFichas, msTotal, consultas, modelo,
+ *     effort, tokens, pasos, acciones, elementos, paraAprender }  o  { tipo: 'aviso', texto } si el servidor no deja.
+ *   marcas     lo que no tiene respaldo en ninguna consulta (comprobar.js), para enseñarlo marcado
+ *   acciones   lo que hay que hacer en el visor, en orden (manos.js → aplicar)
+ *   elementos  a qué se refiere «ellas» después: lo último que se toca en el visor o el último paso citado
  */
-export async function preguntarAClaude({ pedir, scope, frase, frente, alAvanzar = null, reloj = () => performance.now() }) {
+export async function preguntarAClaude({ pedir, scope, frase, frente, sinLeer = [], alAvanzar = null, reloj = () => performance.now() }) {
     const t0 = reloj();
-    const contexto = { vocabulario: resumenDelVocabulario(frente.vocab, frente.ctx, frente.filas).texto, herramientas: HERRAMIENTAS };
-    const pasos = [], ejecuciones = [];
+    const resumen = resumenDelVocabulario(frente.vocab, frente.ctx, frente.filas).texto;
+    const situacion = frente.fuente ? situacionParaClaude(frente.fuente, frente.ctx, { sinLeer }) : '';
+    const contexto = { vocabulario: resumen, herramientas: HERRAMIENTAS, ...(situacion ? { situacion } : {}) };
+    const pasos = [], ejecuciones = [], internos = [];
+    const previos = { claves: new Map(), valores: new Map() };
     let msFichas = 0;
-    alAvanzar?.('Preguntando a Claude…');
-    let r = await intentar(pedir, 'POST', RUTA_CLAUDE, { project: scope, accion: 'empezar', frase, contexto });
-    while (r.ok && r.json?.estado === 'en_curso' && r.json.pedidos?.length) {
-        const vuelta = r.json.consultas;
-        alAvanzar?.(`Claude pidió ${r.json.pedidos.length === 1 ? 'una consulta' : `${r.json.pedidos.length} consultas`} (vuelta ${vuelta}); calculando…`);
-        const t = reloj();
-        const resultados = [];
-        for (const pedido of r.json.pedidos) {
-            const e = await ejecutarPedido(pedido, frente);
-            resultados.push(e.resultado);
-            pasos.push({ vuelta, ...e.paso });
-            if (e.ejecucion) ejecuciones.push(e.ejecucion);
+    /** Ejecuta lo que pida Claude hasta que responda (o se corte). */
+    const seguir = async primera => {
+        let r = primera;
+        while (r.ok && r.json?.estado === 'en_curso' && r.json.pedidos?.length) {
+            const vuelta = r.json.consultas;
+            alAvanzar?.(`Claude pidió ${r.json.pedidos.length === 1 ? 'una consulta' : `${r.json.pedidos.length} consultas`} (vuelta ${vuelta}); calculando…`);
+            const t = reloj();
+            const resultados = [];
+            for (const pedido of r.json.pedidos) {
+                const e = await ejecutarPedido(pedido, frente, { previos, frase });
+                resultados.push(e.resultado);
+                pasos.push({ vuelta, ...e.paso });
+                if (!e.ejecucion) continue;
+                ejecuciones.push(e.ejecucion);
+                internos.push(...e.ejecucion.internos);
+                for (const [k, v] of e.ejecucion.claves) previos.claves.set(k, v);
+                for (const [k, v] of e.ejecucion.valores) previos.valores.set(k, v);
+            }
+            const ms = Math.round(reloj() - t);
+            msFichas += ms;
+            alAvanzar?.(`Claude está escribiendo (vuelta ${vuelta + 1})…`);
+            r = await intentar(pedir, 'POST', RUTA_CLAUDE, { project: scope, accion: 'seguir', id: r.json.id, resultados, ms_fichas: ms });
         }
-        const ms = Math.round(reloj() - t);
-        msFichas += ms;
-        alAvanzar?.(`Claude está escribiendo (vuelta ${vuelta + 1})…`);
-        r = await intentar(pedir, 'POST', RUTA_CLAUDE, { project: scope, accion: 'seguir', id: r.json.id, resultados, ms_fichas: ms });
-    }
+        return r;
+    };
+    const revisar = texto => comprobar(texto, { pasos: internos, pregunta: frase, vocab: frente.vocab, ctx: frente.ctx, lectura: frente.fuente?.lectura || null,
+        otros: [situacion, resumen, ...pasos.filter(p => p.herramienta === 'buscar_columnas').map(p => p.resumen)] });
+
+    alAvanzar?.('Preguntando a Claude…');
+    let r = await seguir(await intentar(pedir, 'POST', RUTA_CLAUDE, { project: scope, accion: 'empezar', frase, contexto }));
     if (!r.ok || !r.json) return { tipo: 'aviso', texto: r.json?.error || 'No se pudo preguntar a Claude.', code: r.json?.code || null, pasos };
-    const j = r.json;
+    let marcas = [], corregida = false;
+    if (r.json.estado === 'respondida') {
+        marcas = revisar(r.json.texto || '').marcas;
+        if (marcas.length) {
+            alAvanzar?.('Comprobando las cifras de Claude…');
+            const antes = r;
+            const c = await seguir(await intentar(pedir, 'POST', RUTA_CLAUDE, { project: scope, accion: 'corregir', id: r.json.id, problemas: marcas.map(m => m.motivo).slice(0, 12) }));
+            // Un servidor anterior no sabe corregir, o no quedaba presupuesto: se queda lo primero, marcado.
+            if (c.ok && c.json?.estado === 'respondida' && c.json.texto) {
+                const m2 = revisar(c.json.texto).marcas;
+                if (m2.length <= marcas.length) { r = c; marcas = m2; corregida = true; } else r = { ...c, json: { ...c.json, texto: antes.json.texto } };
+            } else if (c.ok && c.json?.costo_usd) r = { ok: true, json: { ...antes.json, costo_usd: c.json.costo_usd, ms_claude: c.json.ms_claude, vueltas: c.json.vueltas, consultas: c.json.consultas } };
+        }
+    }
+    const j = r.json, texto = j.texto || '';
+    const bien = j.estado === 'respondida';
+    const acciones = bien ? accionesDeEjecuciones(ejecuciones) : [];
+    const conAcciones = new Set(ejecuciones.flatMap(e => [...e.acciones.keys()]));
+    const ultimaCitada = [...citados(texto)].reverse().map(n => previos.claves.get(n)).find(k => k?.length);
     return {
-        tipo: 'claude', estado: j.estado, motivo: j.motivo || null, texto: j.texto || '', costoUsd: j.costo_usd || 0,
+        tipo: 'claude', estado: j.estado, motivo: j.motivo || null, texto, marcas, corregida, costoUsd: j.costo_usd || 0,
         msClaude: j.ms_claude || 0, msFichas, msTotal: Math.round(reloj() - t0), consultas: j.consultas || 0, vueltas: j.vueltas || 0,
-        modelo: j.modelo, effort: j.effort, tokens: j.tokens || {}, id: j.id, pasos,
-        visible: j.estado === 'respondida' ? loVisible(ejecuciones) : null,
+        modelo: j.modelo, effort: j.effort, tokens: j.tokens || {}, id: j.id, pasos, acciones,
+        elementos: bien ? ([...acciones].reverse().find(a => a.claves?.length)?.claves || ultimaCitada || []) : [],
+        paraAprender: bien && !marcas.length ? pasosParaAprender(texto, pasos, conAcciones) : [],
     };
 }
 

@@ -11,6 +11,7 @@ Rutas (solo el perfil del visor; con sesión, ver politica.py):
   GET  /api/preguntar/claude?project=<frente>        ¿puede preguntar a Claude?; al administrador, gasto y últimas
   POST /api/preguntar/claude {project, accion: 'empezar', frase, contexto}            solo el administrador de la obra
   POST /api/preguntar/claude {project, accion: 'seguir', id, resultados, ms_fichas}   solo el administrador de la obra
+  POST /api/preguntar/claude {project, accion: 'corregir', id, problemas}             solo el administrador de la obra
   POST /api/preguntar/claude {project, accion: 'ajustes', ajustes}                    solo el administrador de la obra
        (Claude: docs/visor/92, migración 56, preguntar_claude.py)
 
@@ -154,7 +155,7 @@ def preguntar_con_claude():
                 almacen.guardar_ajustes(frente, pc.validar_ajustes(datos.get('ajustes')), _usuario_id())
                 conn.commit()
                 return jsonify({'success': True, **pc.estado(almacen, frente, True, migrada=True)}), 200
-            if accion not in ('empezar', 'seguir'):
+            if accion not in ('empezar', 'seguir', 'corregir'):
                 return _error('Acción no válida.', 400, 'ACCION_INVALIDA')
             apagado = pc.motivo_de_apagado()
             if apagado:
@@ -162,6 +163,8 @@ def preguntar_con_claude():
             cliente = pc.crear_cliente()
             if accion == 'empezar':
                 r = pc.empezar(almacen, frente, _usuario_id(), datos.get('frase'), datos.get('contexto'), cliente)
+            elif accion == 'corregir':
+                r = pc.corregir(almacen, frente, _usuario_id(), datos.get('id'), datos.get('problemas'), cliente)
             else:
                 r = pc.seguir(almacen, frente, _usuario_id(), datos.get('id'), datos.get('resultados'),
                               datos.get('ms_fichas'), cliente)

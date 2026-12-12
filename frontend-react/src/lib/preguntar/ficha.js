@@ -6,7 +6,9 @@
 // FICHA v1 — todos los campos son opcionales salvo `accion`; un campo desconocido se rechaza (no se ignora).
 //   version      1
 //   accion       'contar' | 'sumar' | 'revisar' | 'catalogo' | 'quitarColores' | 'mostrarTodo'
+//                | 'corte' (pide UN filtro nivel) | 'quitarCorte' | 'vistaAnterior'      solo en el visor, sin cifra
 //   ver          null | 'aislar' | 'ocultar'                  qué se hace en el visor con el resultado
+//   seleccionar  bool   los selecciona      acercar  bool   lleva la cámara a ellos      (11-dic-2026, docs/visor/93)
 //   pintar       null | { color: 'rojo' | '#RRGGBB' } | { porGrupo: true }   (porGrupo pide `agrupar`)
 //   filtros      [filtro]                                     todos a la vez (Y); cada uno puede llevar
 //                                                             `negado: true` y `enTotal: true` (ver porcentaje)
@@ -21,6 +23,10 @@
 //       { tipo: 'conDato',    columna }                       la columna tiene dato (negado: está vacía)
 //       { tipo: 'texto',      texto }                         en el nombre, el tipo o la familia
 //       { tipo: 'elementos',  claves: [clave de elemento], origen? }   el resultado de otra ficha
+//       { tipo: 'elementos',  de: '@seleccion' | '@aislado' | '@oculto' | '@pintado' | '@pintado:rojo' | '@vista' | '@anterior' }
+//                             lo que hay en el visor AHORA (o la respuesta anterior): se resuelve al ejecutar
+//       { tipo: 'mismo',      columna: 'tipo' | 'nivel' | 'categoria' | nombre común, de: '@seleccion'… }   los que tienen
+//                             el mismo valor que esos (mismo tipo = misma categoría, familia y tipo)
 //   medida       null | { medida: 'volumen' | 'area' | 'longitud' | 'peso' } | { columna }   (sumar, ordenar elementos)
 //   agrupar      [ 'nivel' | 'categoria' | 'modelo' | 'disciplina' | { columna } ]
 //   contarGrupos bool                                         «cuántos niveles»: la cifra es el número de grupos
@@ -37,18 +43,22 @@
 // «material», «sistema», «descripción»: se usa la columna que tenga datos) o una virtual (@nivel, @modelo, @archivo,
 // @familia, @nombre).
 
-import { COLUMNAS_COMUNES, COLORES, UNIDADES_DE_COMPARAR, UNIDADES_DE_LONGITUD } from './sinonimos.js';
+import { COLUMNAS_COMUNES, COLORES, NOMBRE_DE_REFERENCIA, UNIDADES_DE_COMPARAR, UNIDADES_DE_LONGITUD } from './sinonimos.js';
 import { partesDeNivel, resolverNivel } from './niveles.js';
 import { normalizar } from './texto.js';
 
 export const VERSION_DE_FICHA = 1;
-export const ACCIONES = ['contar', 'sumar', 'revisar', 'catalogo', 'quitarColores', 'mostrarTodo'];
-export const CAMPOS = ['version', 'accion', 'ver', 'pintar', 'filtros', 'medida', 'agrupar', 'contarGrupos', 'ordenar', 'revision', 'porcentaje', 'sinRepetidos'];
+export const ACCIONES = ['contar', 'sumar', 'revisar', 'catalogo', 'quitarColores', 'mostrarTodo', 'corte', 'quitarCorte', 'vistaAnterior'];
+/** Acciones que solo tocan el visor: no tienen cifra. */
+export const ACCIONES_DEL_VISOR = ['quitarColores', 'mostrarTodo', 'corte', 'quitarCorte', 'vistaAnterior'];
+export const CAMPOS = ['version', 'accion', 'ver', 'seleccionar', 'acercar', 'pintar', 'filtros', 'medida', 'agrupar', 'contarGrupos', 'ordenar', 'revision', 'porcentaje', 'sinRepetidos'];
 export const CAMPOS_DE_FILTRO = {
     categoria: ['valores'], nivel: ['valores'], disciplina: ['valores'], valor: ['columna', 'texto', 'numero', 'unidad'],
     diametro: ['numero', 'unidad'], comparar: ['columna', 'medida', 'op', 'valor', 'valor2', 'unidad'], contiene: ['columna', 'texto'],
-    conDato: ['columna'], texto: ['texto'], elementos: ['claves', 'origen'],
+    conDato: ['columna'], texto: ['texto'], elementos: ['claves', 'origen', 'de'], mismo: ['columna', 'de'],
 };
+/** ¿Es «@aislado», «@pintado:rojo»…? Los elementos que hay en el visor ahora. */
+export const esReferencia = de => typeof de === 'string' && de.startsWith('@') && de.split(':')[0] in NOMBRE_DE_REFERENCIA;
 const MEDIDAS = { volumen: ['volumen', 'volume'], area: ['area', 'área'], longitud: ['longitud', 'length'], peso: ['peso', 'weight'] };
 export const GRUPOS = ['nivel', 'categoria', 'modelo', 'disciplina'];
 export const REVISIONES = ['vacio', 'sinNivel', 'sinPartida', 'duplicados', 'repetidosEntreModelos', 'nivelesMal', 'estandar'];
@@ -63,11 +73,13 @@ const columnaDe = x => x.nombre ?? x.clave;
 /** La ficha de un intento entendido (lo que dijo la frase). Sin dudas: una frase con dudas no tiene ficha. */
 export function fichaDeIntento(i) {
     const acciones = [i.accion, ...(i.tambien || [])];
-    const accion = ['aislar', 'ocultar', 'colorear'].includes(i.accion)
+    const accion = ['aislar', 'ocultar', 'colorear', 'seleccionar', 'acercar'].includes(i.accion)
         ? (i.medida?.tipo === 'campo' && i.medida.clave ? 'sumar' : 'contar') : i.accion;
     const ficha = { version: VERSION_DE_FICHA, accion };
     const ver = acciones.includes('ocultar') ? 'ocultar' : acciones.includes('aislar') ? 'aislar' : null;
     if (ver) ficha.ver = ver;
+    if (acciones.includes('seleccionar')) ficha.seleccionar = true;
+    if (acciones.includes('acercar')) ficha.acercar = true;
     if (acciones.includes('colorear')) ficha.pintar = i.color ? { color: i.color.nombre } : { porGrupo: true };
     const filtros = (i.filtros || []).map(f => {
         const marcas = { ...(f.negado ? { negado: true } : {}), ...(f.enTotal ? { enTotal: true } : {}) };
@@ -81,6 +93,8 @@ export function fichaDeIntento(i) {
         if (f.tipo === 'contiene') return { tipo: 'contiene', columna: columnaDe(f), texto: f.texto, ...marcas };
         if (f.tipo === 'conDato') return { tipo: 'conDato', columna: columnaDe(f), ...marcas };
         if (f.tipo === 'texto') return { tipo: 'texto', texto: f.texto, ...marcas };
+        if (f.tipo === 'mismo') return { tipo: 'mismo', columna: f.nombre ?? f.clave, de: f.de, ...marcas };
+        if (f.tipo === 'claves' && f.de) return { tipo: 'elementos', de: f.de, ...marcas };
         if (f.tipo === 'claves') return { tipo: 'elementos', claves: [...f.claves], ...(f.origen ? { origen: f.origen } : {}), ...marcas };
         return { tipo: f.tipo };
     });
@@ -193,6 +207,16 @@ export function validarFicha(ficha, { ctx, vocab }) {
             if (typeof f.texto !== 'string' || !f.texto.trim()) { mal(`${donde}: «texto» vacío.`); continue; }
             const cols = COLUMNAS_COMUNES.filter(c => ['tipo', 'familia'].includes(c.nombre)).flatMap(c => c.claves).filter(k => k.startsWith('@') || hay.has(k));
             filtros.push({ tipo: 'texto', texto: f.texto, claves: [...new Set(['@nombre', ...cols])], escrito: f.texto, ...marcas });
+        } else if (f.tipo === 'mismo') {
+            if (!esReferencia(f.de)) { mal(`${donde}: «mismo» lleva «de»: @seleccion, @aislado, @pintado, @vista o @anterior.`); continue; }
+            const propio = { nivel: '@nivel', categoria: ctx.claveCategoria, disciplina: '@modelo' }[normalizar(f.columna ?? '')];
+            const c = propio ? { clave: propio, nombre: normalizar(f.columna) } : columna(f.columna, donde);
+            if (c) filtros.push({ tipo: 'mismo', clave: c.clave, candidatas: c.candidatas, nombre: c.nombre ?? nombreCorto(c.clave), de: f.de, escrito: `mismo ${c.nombre ?? nombreCorto(c.clave)}`, ...marcas });
+        } else if (f.tipo === 'elementos' && f.de !== undefined) {
+            if (!esReferencia(f.de)) { mal(`${donde}: «de» es un paso anterior o @seleccion, @aislado, @oculto, @pintado, @vista, @anterior.`); continue; }
+            if (f.claves !== undefined) { mal(`${donde}: lleva «de» o «claves», no los dos.`); continue; }
+            const [ref, color] = f.de.split(':');
+            filtros.push({ tipo: 'claves', de: f.de, claves: [], origen: NOMBRE_DE_REFERENCIA[ref] + (color ? ` de ${color}` : ''), escrito: f.de, ...marcas });
         } else if (f.tipo === 'elementos') {
             if (!Array.isArray(f.claves) || !f.claves.every(x => typeof x === 'string')) { mal(`${donde}: «claves» tiene que ser una lista de claves de elemento (las de una respuesta anterior).`); continue; }
             filtros.push({ tipo: 'claves', claves: [...f.claves], origen: f.origen ?? null, escrito: 'elementos dados', ...marcas });
@@ -239,6 +263,11 @@ export function validarFicha(ficha, { ctx, vocab }) {
     if (revision && ficha.accion !== 'revisar') mal('Una «revision» va con la acción «revisar».');
     if (ficha.accion === 'sumar' && !medida) mal('«sumar» pide «medida».');
     if (ficha.ver !== undefined && ficha.ver !== null && !['aislar', 'ocultar'].includes(ficha.ver)) mal('«ver» tiene que ser aislar u ocultar.');
+    for (const k of ['seleccionar', 'acercar']) if (ficha[k] !== undefined && typeof ficha[k] !== 'boolean') mal(`«${k}» es true o false.`);
+    if (ficha.seleccionar && ficha.ver === 'ocultar') mal('«seleccionar» no va con «ver: ocultar».');
+    if (ficha.accion === 'corte' && !(filtros.length === 1 && filtros[0].tipo === 'nivel' && !filtros[0].negado)) mal('«corte» pide un solo filtro «nivel»: en qué nivel se corta.');
+    if (ACCIONES_DEL_VISOR.includes(ficha.accion)) for (const k of ['ver', 'seleccionar', 'acercar', 'pintar', 'medida', 'agrupar', 'ordenar', ...(ficha.accion === 'corte' ? [] : ['filtros'])])
+        if (ficha[k]) mal(`«${k}» no va con la acción «${ficha.accion}».`);
     let color = null, porGrupo = false;
     if (ficha.pintar !== undefined && ficha.pintar !== null) {
         const p = ficha.pintar;
@@ -251,15 +280,17 @@ export function validarFicha(ficha, { ctx, vocab }) {
         } else mal('«pintar» es { color } o { porGrupo: true }.');
     }
     if (ficha.porcentaje !== undefined && typeof ficha.porcentaje !== 'boolean') mal('«porcentaje» es true o false.');
-    if (ficha.porcentaje && ['catalogo', 'quitarColores', 'mostrarTodo'].includes(ficha.accion)) mal('«porcentaje» no va con esa acción.');
+    if (ficha.porcentaje && ['catalogo', ...ACCIONES_DEL_VISOR].includes(ficha.accion)) mal('«porcentaje» no va con esa acción.');
     if (filtros.some(f => f.enTotal) && !ficha.porcentaje) mal('«enTotal» solo tiene sentido con «porcentaje».');
     if (ficha.sinRepetidos !== undefined && typeof ficha.sinRepetidos !== 'boolean') mal('«sinRepetidos» es true o false.');
-    if (ficha.sinRepetidos && ['catalogo', 'quitarColores', 'mostrarTodo'].includes(ficha.accion)) mal('«sinRepetidos» no va con esa acción.');
+    if (ficha.sinRepetidos && ['catalogo', ...ACCIONES_DEL_VISOR].includes(ficha.accion)) mal('«sinRepetidos» no va con esa acción.');
     if (ficha.sinRepetidos && revision?.tipo === 'repetidosEntreModelos') mal('«sinRepetidos» no va con la revisión de repetidos entre modelos: esa revisión los busca.');
     if (motivos.length) return { ok: false, motivos };
 
     const tambien = [];
     if (ficha.ver) tambien.push(ficha.ver);
+    if (ficha.seleccionar) tambien.push('seleccionar');
+    if (ficha.acercar) tambien.push('acercar');
     if (color || porGrupo) tambien.push('colorear');
     const intento = {
         frase: '', accion: ficha.accion, tambien, medida, filtros, grupos, contarGrupos: ficha.contarGrupos === true, revision,

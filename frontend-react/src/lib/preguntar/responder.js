@@ -13,7 +13,7 @@
 import { calcular, textoDeResultado, formatearNumero, leerValor } from '../inventoryTabla.js';
 import { agruparModelos } from '../gruposDeModelos.js';
 import { inventoryRowKey } from '../inventoryIdentity.js';
-import { UNIDADES_DE_LONGITUD, PALETA_DE_FILTROS } from './sinonimos.js';
+import { UNIDADES_DE_LONGITUD, PALETA_DE_FILTROS, NOMBRE_DE_REFERENCIA } from './sinonimos.js';
 import { clavesDelEstandar, revisarEstandar } from './estandar.js';
 import { normalizar } from './texto.js';
 import { gruposDeNiveles } from './niveles.js';
@@ -115,7 +115,7 @@ export function columnasQuePide(intento, ctx) {
     for (const c of intento.revision?.candidatas || []) k.add(c);
     for (const g of intento.grupos || []) if (g.tipo === 'campo') { k.add(g.clave); for (const c of g.candidatas || []) k.add(c); }
     for (const f of intento.filtros || []) {
-        if (['valor', 'comparar', 'contiene', 'conDato'].includes(f.tipo) && f.clave) k.add(f.clave);
+        if (['valor', 'comparar', 'contiene', 'conDato', 'mismo'].includes(f.tipo) && f.clave) k.add(f.clave);
         for (const c of f.candidatas || []) k.add(c);
         if (f.tipo === 'texto') for (const c of f.claves || []) k.add(c);
         if (f.tipo === 'comparar' && ['diametro', 'lineal'].includes(f.alias) && !f.clave) for (const c of ctx.columnasDeDiametro.filter(c => RE_DIAMETRO_EXACTO.test(nombreCorto(c)))) k.add(c);
@@ -200,7 +200,13 @@ export function variantesDeTexto(texto) {
     if (a < 10 && b < 10) vs.add(`${fmt(a * 100)}x${fmt(b * 100)}`);
     return [...vs];
 }
-const DE_VALOR = ['valor', 'medida', 'comparar', 'contiene', 'conDato', 'texto', 'claves'];
+const DE_VALOR = ['valor', 'medida', 'comparar', 'contiene', 'conDato', 'texto', 'claves', 'mismo'];
+/** «el mismo tipo»: el tipo de dos familias puede llamarse igual, así que van juntos categoría, familia y tipo. */
+const huellaDeMismo = (fila, f, ctx) => {
+    const x = ctx.valorDe(fila, f.clave);
+    if (x === null) return null;
+    return f.nombre === 'tipo' ? JSON.stringify([ctx.claveCategoria ? ctx.valorDe(fila, ctx.claveCategoria) : null, /\[\d+\]\s*$/.test(fila.Name ?? '') ? ctx.valorDe(fila, '@familia') : null, x]) : x;
+};
 // Factor de cada unidad de las filas a la base (m, m², m³, kg). Una unidad que no está aquí no se compara.
 const A_BASE = { 'm³': 1, m3: 1, 'cm³': 1e-6, 'mm³': 1e-9, 'ft³': 0.0283168, 'm²': 1, m2: 1, 'cm²': 1e-4, 'mm²': 1e-6, 'ft²': 0.092903,
     m: 1, cm: 0.01, mm: 0.001, ft: 0.3048, in: 0.0254, '"': 0.0254, kg: 1, t: 1000, ton: 1000 };
@@ -232,6 +238,7 @@ function cumpleUno(fila, f, ctx) {
     if (f.tipo === 'contiene') { const x = ctx.valorDe(fila, f.clave); return x !== null && plano(x).includes(plano(f.texto)); }
     if (f.tipo === 'texto') { const vs = variantesDeTexto(f.texto); return f.claves.some(k => { const x = ctx.valorDe(fila, k); if (x === null) return false; const p = plano(x); return vs.some(t => p.includes(t)); }); }
     if (f.tipo === 'claves') return f.set.has(inventoryRowKey(fila));
+    if (f.tipo === 'mismo') return (f.huellas || []).includes(huellaDeMismo(fila, f, ctx) ?? false);
     return cumpleValor(fila, f, f.clave) === true;
 }
 function filtrar(filas, filtros, ctx) {
@@ -289,7 +296,8 @@ function conCabeza(r, cabeza, ...notas) {
 }
 
 // ── Lo que se entendió, en palabras ───────────────────────────────────────────────────────────────────────────────
-const VERBO = { contar: 'Contar', sumar: 'Sumar', aislar: 'Aislar', ocultar: 'Ocultar', revisar: 'Revisar', colorear: 'Pintar', catalogo: 'Parámetros de' };
+const VERBO = { contar: 'Contar', sumar: 'Sumar', aislar: 'Aislar', ocultar: 'Ocultar', seleccionar: 'Seleccionar', acercar: 'Acercarse a', corte: 'Corte',
+    quitarCorte: 'Quitar el corte', vistaAnterior: 'Vista anterior', mostrarTodo: 'Mostrar todo', quitarColores: 'Quitar los colores', revisar: 'Revisar', colorear: 'Pintar', catalogo: 'Parámetros de' };
 const REVISION = { vacio: p => `${p ? nombreCorto(p) : 'parámetro'} vacío`, sinNivel: () => 'sin nivel', sinPartida: () => 'sin código de partida',
     duplicados: () => 'duplicados', repetidosEntreModelos: () => 'repetidos entre modelos', nivelesMal: () => 'niveles mal escritos',
     estandar: () => 'según el estándar del frente' };
@@ -314,7 +322,9 @@ function entendido(intento, { campo = null, diametro = null } = {}) {
         if (f.tipo === 'contiene') partes.push(`${f.negado ? 'sin' : 'con'} «${f.texto}» en ${nombreCorto(f.clave)}`);
         if (f.tipo === 'conDato') partes.push(`${f.negado ? 'sin' : 'con'} dato en ${nombreCorto(f.clave)}`);
         if (f.tipo === 'texto') partes.push(`${no}con «${f.texto}» en el nombre o el tipo`);
-        if (f.tipo === 'claves') partes.push(`${no}entre los ${f.claves.length.toLocaleString('es-PE')} elementos ${f.origen ? `de «${f.origen}»` : 'dados'}`);
+        if (f.tipo === 'mismo') partes.push(`${no}del mismo ${f.nombre} que ${f.origen || NOMBRE_DE_REFERENCIA[f.de] || 'lo seleccionado'}${f.valores?.length ? ` (${lista(comillas(f.valores.slice(0, 3)), 'o')}${f.valores.length > 3 ? '…' : ''})` : ''}`);
+        else if (f.tipo === 'claves' && f.de) partes.push(`${no}de ${f.origen}${f.claves.length ? ` (${f.claves.length.toLocaleString('es-PE')})` : ''}`);
+        else if (f.tipo === 'claves') partes.push(`${no}entre los ${f.claves.length.toLocaleString('es-PE')} elementos ${f.origen ? `de «${f.origen}»` : 'dados'}`);
     }
     if (intento.grupos.length) partes.push(`por ${lista(intento.grupos.map(g => nombreDeGrupo(g).toLowerCase()))}`);
     if (intento.orden) partes.push(`ordenado de ${intento.orden.dir === 'desc' ? 'más a menos' : 'menos a más'}${intento.orden.limite === 1 ? ', el primero' : intento.orden.limite ? `, los ${intento.orden.limite} primeros` : ''}`);
@@ -462,7 +472,7 @@ function revisarRepetidosEntreModelos(intento, de, ctx) {
     return conCabeza({ tipo: 'cifra', entendi: entendido(intento), claves: malas.map(inventoryRowKey), tabla,
         aislar: intento.tambien.includes('aislar') || intento.accion === 'aislar' },
     `${plural(grupos.length, 'elemento de Revit está', 'elementos de Revit están')} en más de un modelo: ${plural(malas.length, 'copia', 'copias')}, ${sobran.toLocaleString('es-PE')} de más.`,
-    'Cada fila de la tabla aísla todas sus copias.', criterio);
+    'Cada fila de la tabla aísla todas sus copias.', criterio, 'Los que están uno encima de otro en el mismo modelo son otra revisión: «duplicados».');
 }
 /** En la revisión de duplicados (misma caja), se avisa de los repetidos ENTRE modelos, que son otra revisión. */
 function notaDeOtrosRepetidos(filas, ctx) {
@@ -479,6 +489,7 @@ function notaDeParametros(intento, ctx) {
     if (intento.revision?.tipo === 'vacio') poner(intento.revision.parametro);
     if (intento.revision?.tipo === 'sinPartida') poner(ctx.clavePartida);
     for (const f of intento.filtros || []) if (['valor', 'medida', 'comparar', 'contiene', 'conDato'].includes(f.tipo)) poner(f.clave);
+    for (const f of intento.filtros || []) if (f.tipo === 'mismo') poner(f.clave);
     if (['sumar'].includes(intento.accion) || intento.orden?.objetivo === 'elementos') poner(intento.medida?.clave);
     for (const g of intento.grupos || []) if (g.tipo === 'campo') poner(g.clave);
     const usa = tipo => (intento.filtros || []).some(f => f.tipo === tipo) || (intento.grupos || []).some(g => g.tipo === tipo);
@@ -516,6 +527,17 @@ function responderBase(intento, filas, ctx, { cajaDe = null, catalogoDe = null }
     // Una columna escrita por su nombre puede estar en dos grupos: se usa la que tiene datos en estos elementos.
     if (intento.revision?.parametro && !intento.revision.elegida) intento.revision.parametro = laQueTieneDatos(intento.revision.parametro, base, ctx, intento.revision.candidatas);
     if (intento.medida?.clave && !intento.medida.elegida) intento.medida.clave = laQueTieneDatos(intento.medida.clave, base, ctx);
+    // «del mismo tipo que lo seleccionado»: el valor que tienen esos elementos, en la columna que tiene su dato.
+    for (const f of intento.filtros) {
+        if (f.tipo !== 'mismo') continue;
+        const set = new Set(f.claves || []);
+        const esos = filas.filter(x => set.has(inventoryRowKey(x)));
+        if (!esos.length) return { tipo: 'pide', texto: `¿Del mismo ${f.nombre} que cuál? Selecciona un elemento en el modelo y vuelve a preguntar.`, pide: { tipo: 'seleccion' } };
+        f.clave = laQueTieneDatos(f.clave, esos, ctx, f.candidatas);
+        f.huellas = [...new Set(esos.map(x => huellaDeMismo(x, f, ctx)).filter(x => x !== null))];
+        f.valores = [...new Set(esos.map(x => ctx.valorDe(x, f.clave)).filter(x => x !== null))];
+        if (!f.huellas.length) return { tipo: 'aviso', texto: `${esos.length === 1 ? 'Lo seleccionado no tiene' : 'Esos elementos no tienen'} dato de «${f.nombre}»: no hay con qué comparar.` };
+    }
     for (const f of intento.filtros) if (['valor', 'comparar', 'contiene', 'conDato'].includes(f.tipo) && f.clave && !f.elegida) f.clave = laQueTieneDatos(f.clave, base, ctx, f.candidatas);
     for (const g of intento.grupos) if (g.tipo === 'campo') g.clave = laQueTieneDatos(g.clave, base, ctx, g.candidatas);
     for (const f of intento.filtros) {
@@ -561,7 +583,8 @@ function responderBase(intento, filas, ctx, { cajaDe = null, catalogoDe = null }
         const r = calcular(de, campo, 'suma');
         const total = textoDeResultado(r).replace(/^Σ /, '') || 'sin dato numérico';
         const nota = r.sinDato ? ` ${plural(r.sinDato, 'elemento no tiene', 'elementos no tienen')} dato.` : '';
-        return conCabeza({ tipo: 'cifra', entendi: entendido(intento, { campo, diametro }),
+        const unidades = Object.entries(r.porUnidad);
+        return conCabeza({ tipo: 'cifra', entendi: entendido(intento, { campo, diametro }), ...(unidades.length === 1 ? { valor: unidades[0][1], unidad: unidades[0][0] } : {}),
             claves: de.map(inventoryRowKey), tabla: intento.grupos.length ? tablaPor(de, intento.grupos, ctx, campo, intento.orden) : null,
             aislar: intento.tambien.includes('aislar') }, `${total} en ${plural(r.conDato, 'elemento', 'elementos')}${sinRep ? ' sin repetir' : ''}.`, nota, notaDeMedida(intento, de, base), todos, notaSinRep);
     }
@@ -570,7 +593,7 @@ function responderBase(intento, filas, ctx, { cajaDe = null, catalogoDe = null }
     if (intento.contarGrupos && intento.grupos.length) {
         const t = tablaPor(de, intento.grupos, ctx, null, intento.orden);
         const g = intento.grupos[0];
-        return conCabeza({ tipo: 'cifra', entendi: entendido(intento), claves: de.map(inventoryRowKey), tabla: t, aislar: false },
+        return conCabeza({ tipo: 'cifra', entendi: entendido(intento), valor: t.filas.length, unidad: '', claves: de.map(inventoryRowKey), tabla: t, aislar: false },
             `${plural(t.filas.length, nombreDeGrupo(g).toLowerCase(), pluralDeGrupo(g))}, con ${plural(de.length, 'elemento', 'elementos')} en total.`, todos, notaSinRep);
     }
     // 0 con un filtro de medida: se dice qué medidas hay, para que el cero se pueda comprobar.
@@ -619,7 +642,7 @@ function revisar(intento, de, ctx, cajaDe, filas = de) {
         if (!ctx.clavePartida) return { tipo: 'pide', texto: 'No encontré la columna del código de partida. ¿Cuál es?', pide: { tipo: 'parametro' } };
         return resultado(de.filter(f => vacio(f[ctx.clavePartida])));
     }
-    if (tipo === 'nivelesMal') return nivelesMalEscritos(de, ctx, intento);
+    if (tipo === 'nivelesMal') return nivelesMalEscritos(de, ctx, intento, filas);
     if (tipo === 'repetidosEntreModelos') return revisarRepetidosEntreModelos(intento, de, ctx);
     if (tipo === 'estandar') return segunElEstandar(intento, de, filas, ctx, grupos);
     if (tipo === 'duplicados') {
@@ -674,23 +697,33 @@ function segunElEstandar(intento, de, filas, ctx, grupos) {
 }
 
 /** Niveles con el mismo nombre escrito de varias formas (la misma regla que al filtrar por nivel: niveles.js). */
-export function nivelesMalEscritos(filas, ctx, intento = { accion: 'revisar', revision: { tipo: 'nivelesMal' }, filtros: [], grupos: [], tambien: [] }) {
-    const usos = new Map();   // nombre exacto → { n, modelos:Set, claves:[] }
-    for (const f of filas) {
-        const n = ctx.nivelDe(f);
-        if (n === null) continue;
-        if (!usos.has(n)) usos.set(n, { n: 0, modelos: new Set(), claves: [] });
-        const u = usos.get(n); u.n++; u.modelos.add(ctx.valorDe(f, '@modelo')); u.claves.push(inventoryRowKey(f));
-    }
-    const malos = gruposDeNiveles([...usos.keys()]).filter(g => g.length > 1);
-    if (!malos.length) return { tipo: 'cifra', entendi: entendido(intento), texto: `Ningún nivel escrito de dos formas: ${plural(usos.size, 'nombre de nivel', 'nombres de nivel')}, todos distintos.` };
+export function nivelesMalEscritos(de, ctx, intento = { accion: 'revisar', revision: { tipo: 'nivelesMal' }, filtros: [], grupos: [], tambien: [] }, filas = de) {
+    // Los nombres se comparan SIEMPRE con los de todo el frente (11-dic-2026): disciplina por disciplina, «Nivel 1» (TP) y
+    // «Primer Nivel» (los demás) no se encontraban, y la revisión decía «ninguno».
+    const parcial = filas !== de && filas.length !== de.length;
+    const contar = xs => {
+        const usos = new Map();   // nombre exacto → { n, modelos:Set, claves:[] }
+        for (const f of xs) {
+            const n = ctx.nivelDe(f);
+            if (n === null) continue;
+            if (!usos.has(n)) usos.set(n, { n: 0, modelos: new Set(), claves: [] });
+            const u = usos.get(n); u.n++; u.modelos.add(ctx.valorDe(f, '@modelo')); u.claves.push(inventoryRowKey(f));
+        }
+        return usos;
+    };
+    const usos = contar(de), todos = parcial ? contar(filas) : usos;
+    const malos = gruposDeNiveles([...todos.keys()]).filter(g => g.length > 1 && g.some(n => usos.has(n)));
+    const donde = parcial ? ' en estos elementos (comparados con todos los del frente)' : '';
+    if (!malos.length) return { tipo: 'cifra', entendi: entendido(intento), claves: [], valor: 0, unidad: '',
+        texto: `Ningún nivel escrito de dos formas${donde}: ${plural(usos.size, 'nombre de nivel', 'nombres de nivel')}, todos distintos.` };
     const filasTabla = [];
-    for (const g of malos) for (const [i, n] of g.sort((a, b) => usos.get(b).n - usos.get(a).n).entries()) {
-        const u = usos.get(n);
-        filasTabla.push({ celdas: [i === 0 ? '●' : '', `«${n}»`, u.n.toLocaleString('es-PE'), [...u.modelos].join(', ')], claves: u.claves });
+    for (const g of malos) for (const [i, n] of g.sort((a, b) => todos.get(b).n - todos.get(a).n).entries()) {
+        const u = usos.get(n), t = todos.get(n);
+        filasTabla.push({ celdas: [i === 0 ? '●' : '', `«${n}»`, (u?.n ?? 0).toLocaleString('es-PE'), ...(parcial ? [t.n.toLocaleString('es-PE')] : []), [...t.modelos].join(', ')], claves: (u ?? t).claves });
     }
-    return conCabeza({ tipo: 'cifra', entendi: entendido(intento), tabla: { columnas: ['', 'Nombre', 'Elementos', 'Modelos'], filas: filasTabla }, aislar: false },
-        `${plural(malos.length, 'nivel escrito', 'niveles escritos')} de varias formas.`, 'El primero de cada grupo es el más usado.');
+    return conCabeza({ tipo: 'cifra', entendi: entendido(intento), valor: malos.length, unidad: '', aislar: false,
+        tabla: { columnas: ['', 'Nombre', 'Elementos', ...(parcial ? ['En el frente'] : []), 'Modelos'], filas: filasTabla } },
+        `${plural(malos.length, 'nivel escrito', 'niveles escritos')} de varias formas${donde}.`, 'El primero de cada grupo es el más usado.');
 }
 
 /** Elementos del mismo modelo y categoría con la misma caja (redondeada a 1 mm): uno encima de otro. */
@@ -816,7 +849,7 @@ function pintar(intento, r) {
         const n = r.claves?.length || 0;
         const hecho = r.aislar && n ? (n === 1 ? 'aislado y pintado' : 'aislados y pintados') : (n === 1 ? 'pintado' : 'pintados');
         return { ...conCabeza(r, `${plural(n, 'elemento', 'elementos')} ${hecho} de ${intento.color.nombre}.`, ...(r.notas || [])),
-            pintar: [{ hex: intento.color.hex, claves: r.claves || [] }] };
+            pintar: [{ hex: intento.color.hex, nombre: intento.color.nombre, etiqueta: entendido({ ...intento, accion: 'contar', color: null, tambien: [] }).replace(/^Contar · /, ''), claves: r.claves || [] }] };
     }
     if (!r.tabla?.filas?.length || !intento.grupos.length) {
         return { tipo: 'pide', texto: '¿De qué color, o por qué? Por ejemplo: «de rojo», «por nivel», «por disciplina», «por tipo».', pide: { tipo: 'color' } };
@@ -836,7 +869,7 @@ function pintar(intento, r) {
     return { ...conCabeza(r, `Pintado por ${nombreDeGrupo(g).toLowerCase()}: ${plural(sobran ? propios + 1 : filasT.length, 'color', 'colores')}, ${plural(total, 'elemento', 'elementos')}.`,
         `La tabla es la leyenda; los colores son los de Filtros.`, nota, ...(r.notas || [])),
     tabla: { ...r.tabla, colores },
-    pintar: [...filasT.slice(0, propios).map((f, i) => ({ hex: colores[i], claves: f.claves })), ...(nGris ? [{ hex: GRIS_DE_OTROS, claves: enGris.flatMap(f => f.claves) }] : [])] };
+    pintar: [...filasT.slice(0, propios).map((f, i) => ({ hex: colores[i], etiqueta: f.celdas.slice(0, intento.grupos.length).join(' · '), claves: f.claves })), ...(nGris ? [{ hex: GRIS_DE_OTROS, nombre: 'gris', etiqueta: 'los demás', claves: enGris.flatMap(f => f.claves) }] : [])] };
 }
 
 /**

@@ -32,3 +32,7 @@ jobs:
           cd frontend-react
           npm ci
           npm run build
+      - name: Bancos de Preguntar (sin API)
+        run: |
+          cd frontend-react
+          npm run bancos:preguntar

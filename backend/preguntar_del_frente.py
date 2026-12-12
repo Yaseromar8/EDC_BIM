@@ -21,6 +21,7 @@ MAX_REGLAS = 5000
 MAX_ENTRADAS = 2000
 MAX_TEXTO = 300
 MAX_NO_ENTENDIDAS = 200
+MAX_PASOS = 30        # fichas y cuentas de una frase aprendida de Claude (docs/visor/93 §4)
 HISTORIAL = 10
 
 
@@ -80,7 +81,31 @@ def validar(tipo, contenido):
                 _texto(c, 'Categoría')
         elif not isinstance(valor, dict) or not isinstance(valor.get('ficha'), dict) or not valor['ficha'].get('accion'):
             raise Negativa('CONTENIDO_INVALIDO', f'Frase aprendida «{clave}» sin ficha.')
+        elif valor.get('pasos') is not None:
+            _pasos(valor['pasos'], clave)
     return contenido, len(contenido)
+
+
+def _pasos(pasos, clave):
+    """Las fichas de una frase aprendida de Claude. Se guardan las fichas, nunca la cifra ni la lista de elementos."""
+    mal = Negativa('CONTENIDO_INVALIDO', f'Frase aprendida «{clave}» con pasos no válidos.')
+    if not isinstance(pasos, list) or not 1 <= len(pasos) <= MAX_PASOS:
+        raise mal
+    for p in pasos:
+        if not isinstance(p, dict) or set(p) - {'nombre', 'ficha', 'calculo'} or not isinstance(p.get('nombre'), str):
+            raise mal
+        ficha, calculo = p.get('ficha'), p.get('calculo')
+        if (ficha is None) == (calculo is None):
+            raise mal
+        if calculo is not None:
+            if not isinstance(calculo, dict) or not calculo.get('op') or not isinstance(calculo.get('de'), list):
+                raise mal
+            continue
+        if not isinstance(ficha, dict) or not ficha.get('accion'):
+            raise mal
+        filtros = ficha.get('filtros') or []
+        if not isinstance(filtros, list) or any(not isinstance(f, dict) or 'claves' in f for f in filtros):
+            raise mal
 
 
 def huella(contenido):

@@ -49,11 +49,14 @@ export const quitarNoEntendida = (lista, frase) => lista.filter(x => normalizar(
 export function aprendidaDe(aprendidas, frase) {
     return aprendidas?.[normalizar(frase)] ?? null;
 }
-/** Enseña: la frase responde con esta ficha. `como`: la frase equivalente que se usó para enseñarla, si la hubo. */
-export function aprender(aprendidas, frase, ficha, { entendi = '', como = null } = {}, ahora = new Date()) {
+/**
+ * Enseña: la frase responde con esta ficha. `como`: la frase equivalente que se usó para enseñarla, si la hubo. `pasos`:
+ * las fichas de una respuesta de Claude que el administrador aprobó (docs/visor/93 §4). Nunca la cifra: se calcula de nuevo.
+ */
+export function aprender(aprendidas, frase, ficha, { entendi = '', como = null, pasos = null } = {}, ahora = new Date()) {
     const k = normalizar(frase);
     if (!k || !ficha?.accion) return aprendidas;
-    return { ...aprendidas, [k]: { frase: frase.trim(), ficha, entendi, ...(como ? { como } : {}), fecha: ahora.toISOString() } };
+    return { ...aprendidas, [k]: { frase: frase.trim(), ficha, entendi, ...(como ? { como } : {}), ...(pasos?.length ? { pasos } : {}), fecha: ahora.toISOString() } };
 }
 export function olvidar(aprendidas, frase) {
     const { [normalizar(frase)]: _fuera, ...resto } = aprendidas || {};

@@ -305,6 +305,96 @@ def test_frase_vacia_o_larga(frase):
         pc.validar_frase(frase)
 
 
+# ── Ojos y memoria: lo que hay en pantalla y la conversación van en el mensaje, no en lo que se guarda en caché (docs/visor/93) ──
+
+SITUACION = 'PANTALLA (leída del visor ahora)\n- SELECCIÓN (@seleccion): 1 elemento\n- AISLADO (@aislado): 286'
+
+
+def test_la_situacion_va_en_el_mensaje_y_no_rompe_la_cache():
+    a, c = Almacen(), Cliente(texto('286 columnas [p].'), texto('774 puertas [p].'))
+    pc.empezar(a, 'CS_SECHURA', 7, '¿qué estoy viendo?', {**CONTEXTO, 'situacion': SITUACION}, c, ahora=AHORA)
+    empezar(a, c)
+    con, sin = c.peticiones
+    m = con['messages'][0]['content']
+    assert SITUACION in m and m.rstrip().endswith('¿qué estoy viendo?'), 'la pregunta, al final'
+    assert con['system'] == sin['system'] and con['tools'] == sin['tools'], 'el prefijo en caché es el mismo'
+
+
+@pytest.mark.parametrize('situacion', [7, ['x'], {'seleccion': 1}, 'x' * (pc.MAX_SITUACION + 1)])
+def test_una_situacion_que_no_vale_no_llega_a_claude(situacion):
+    a, c = Almacen(), Cliente()
+    with pytest.raises(pc.Negativa):
+        pc.empezar(a, 'CS_SECHURA', 7, 'qué veo', {**CONTEXTO, 'situacion': situacion}, c, ahora=AHORA)
+    assert c.peticiones == [] and a.filas == {}
+
+
+# ── Comprobación: lo que el visor no pudo respaldar vuelve a Claude UNA vez, dentro de los mismos topes ──────────────
+
+PROBLEMA = '«ningún nivel mal escrito»: la ficha [niveles] dio 2.'
+
+
+def corregir(a, c, id_, problemas=(PROBLEMA,), usuario=7, ahora=AHORA + timedelta(seconds=9)):
+    return pc.corregir(a, 'CS_SECHURA', usuario, id_, list(problemas), c, ahora=ahora)
+
+
+def test_corregir_devuelve_los_problemas_y_vale_la_respuesta_nueva():
+    a, c = Almacen(), Cliente(texto('Ningún nivel mal escrito.'), texto('Hay 2 niveles mal escritos [niveles].'))
+    r = corregir(a, c, empezar(a, c)['id'])
+    assert r['estado'] == 'respondida' and r['texto'] == 'Hay 2 niveles mal escritos [niveles].'
+    m = c.peticiones[1]['messages']
+    assert m[:1] == c.peticiones[0]['messages'] and m[1]['role'] == 'assistant' and PROBLEMA in m[2]['content']
+    assert r['costo_usd'] == pytest.approx(2 * pc.costo(pc._uso(USO)), abs=2e-4), 'el costo de la corrección también cuenta'
+
+
+def test_solo_se_corrige_una_vez_y_solo_su_dueno():
+    a, c = Almacen(), Cliente(texto('mal'), texto('sigue mal'))
+    i = empezar(a, c)['id']
+    with pytest.raises(pc.Negativa) as e:
+        corregir(a, c, i, usuario=8)
+    assert e.value.estado == 404
+    corregir(a, c, i)
+    with pytest.raises(pc.Negativa) as e:
+        corregir(a, c, i)
+    assert e.value.codigo == 'NO_CORREGIBLE' and e.value.estado == 409 and len(c.peticiones) == 2
+
+
+def test_al_corregir_puede_pedir_otra_ficha():
+    a, c = Almacen(), Cliente(texto('mal'), pide('t9'), texto('Hay 2 [p].'))
+    i = empezar(a, c)['id']
+    assert [p['id'] for p in corregir(a, c, i)['pedidos']] == ['t9']
+    assert seguir(a, c, i, res('t9'))['texto'] == 'Hay 2 [p].'
+
+
+@pytest.mark.parametrize('fallo', [RuntimeError('sin red'), texto('', stop='refusal'), texto('a medias', stop='max_tokens')])
+def test_si_la_correccion_falla_queda_la_respuesta_que_ya_habia(fallo):
+    a, c = Almacen(), Cliente(texto('Ningún nivel mal escrito.'), fallo)
+    r = corregir(a, c, empezar(a, c)['id'])
+    assert r['estado'] == 'respondida' and r['motivo'] == 'sin_corregir' and r['texto'] == 'Ningún nivel mal escrito.'
+
+
+def test_corregir_no_pasa_los_topes():
+    a, c = Almacen(), Cliente(texto('mal'))
+    i = empezar(a, c)['id']
+    r = corregir(a, c, i, ahora=AHORA + timedelta(seconds=pc.TOPE_S + 1))
+    assert r['motivo'] == 'sin_corregir' and r['texto'] == 'mal' and len(c.peticiones) == 1, 'pasado el tiempo no se llama'
+
+
+@pytest.mark.parametrize('problemas', [[], 'texto', [''], [7], ['x' * 601], ['x'] * (pc.MAX_PROBLEMAS + 1)])
+def test_problemas_que_no_valen_no_llegan_a_claude(problemas):
+    a, c = Almacen(), Cliente(texto('mal'))
+    i = empezar(a, c)['id']
+    with pytest.raises(pc.Negativa) as e:
+        pc.corregir(a, 'CS_SECHURA', 7, i, problemas, c, ahora=AHORA)
+    assert e.value.codigo == 'PROBLEMAS_INVALIDOS' and len(c.peticiones) == 1
+
+
+def test_una_pregunta_en_curso_no_se_corrige():
+    a, c = Almacen(), Cliente(pide('t1'))
+    with pytest.raises(pc.Negativa) as e:
+        corregir(a, c, empezar(a, c)['id'])
+    assert e.value.codigo == 'NO_CORREGIBLE'
+
+
 # ── La ruta ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -393,6 +483,19 @@ def test_ruta_ajustes_y_accion_desconocida(ruta):
     r = cli.post('/api/preguntar/claude', json={'project': 'CS_SECHURA', 'accion': 'ajustes', 'ajustes': {'effort': 'max'}})
     assert r.status_code == 400 and r.get_json()['code'] == 'AJUSTES_INVALIDOS'
     assert cli.post('/api/preguntar/claude', json={'project': 'CS_SECHURA', 'accion': 'borrar'}).status_code == 400
+
+
+def test_ruta_corregir_solo_el_administrador(ruta):
+    cli, estado = ruta
+    estado['admin'] = True
+    estado['cliente'].respuestas.append(texto('Hay 2 [niveles].'))
+    i = cli.post('/api/preguntar/claude', json=EMPEZAR).get_json()['id']
+    cuerpo = {'project': 'CS_SECHURA', 'accion': 'corregir', 'id': i, 'problemas': [PROBLEMA]}
+    estado['admin'] = False
+    assert cli.post('/api/preguntar/claude', json=cuerpo).status_code == 403
+    estado['admin'] = True
+    assert cli.post('/api/preguntar/claude', json=cuerpo).get_json()['texto'] == 'Hay 2 [niveles].'
+    assert cli.post('/api/preguntar/claude', json=cuerpo).status_code == 409
 
 
 # ── Con el SDK de verdad, sin red: un transporte falso recoge la petición que saldría ───────────────────────────────

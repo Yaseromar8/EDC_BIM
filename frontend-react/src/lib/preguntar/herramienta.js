@@ -12,17 +12,25 @@
 //   10-dic-2026); se buscan con buscarColumnas.
 // · buscarColumnas: las claves «Grupo::Nombre» del frente que casan con un texto («marca», «diámetro»).
 // · HERRAMIENTAS: las dos definiciones (consultar_modelo, buscar_columnas) que se le darían al modelo.
-// Solo lectura: una ficha no tiene forma de escribir datos; «ver» y «pintar» son del visor del usuario, y los aplica
-// el panel con el último paso, no la herramienta.
+// · Un paso puede ser también una CUENTA sobre pasos anteriores: { nombre, calculo: { op, de } } (calcular.js).
+// Solo lectura: una ficha no tiene forma de escribir datos; «ver», «seleccionar», «acercar», «pintar» y «corte» son del
+// visor del usuario: aquí solo se apuntan (`acciones`), y los hace el panel, en orden, al terminar la respuesta.
 
-import { validarFicha, ACCIONES, CAMPOS_DE_FILTRO, GRUPOS, REVISIONES, VIRTUALES } from './ficha.js';
+import { validarFicha, esReferencia, ACCIONES, ACCIONES_DEL_VISOR, CAMPOS_DE_FILTRO, GRUPOS, REVISIONES, VIRTUALES } from './ficha.js';
 import { responder } from './responder.js';
+import { calcularPaso, OPERACIONES, valorDeRespuesta } from './calcular.js';
+import { accionesDe } from './manos.js';
+import { resolverReferencias } from './pantalla.js';
 import { COLUMNAS_COMUNES, COLORES } from './sinonimos.js';
 import { normalizar } from './texto.js';
 
-export const MAX_PASOS = 6;
+export const MAX_PASOS = 6;       // fichas por consulta
+export const MAX_CALCULOS = 6;    // y cuentas sobre ellas, aparte
 export const MAX_FILAS_DE_TABLA = 25;
 const NOMBRE = /^[a-z][a-z0-9_]{0,39}$/;
+
+// Lo que la caja de Preguntar dice de lo que hizo en el visor: aquí aún no se ha hecho nada.
+export const NOTAS_DE_HECHO = ['Aislados en el visor.', 'Ocultos en el visor.'];
 
 /** FNV-1a de 32 bits: una huella corta y estable de un texto (no es criptográfica: solo dice «cambió o no»). */
 export function huellaDeTexto(t) {
@@ -34,14 +42,19 @@ export function huellaDeTexto(t) {
 /**
  * Ejecuta los pasos en orden. `frente`: { filas, ctx, vocab, op } (op: cajaDe, catalogoDe, como en responder).
  * @param {{nombre:string, ficha:object}[]} pasos
- * @returns {{ ok:boolean, pasos: object[], claves: Map<string,string[]>, pinturas: Map<string,object> }}
- *   `claves` y `pinturas` son para el panel (aislar, pintar), no para el modelo
+ * `frente.previos` ({ claves, valores }): los pasos de las consultas anteriores de la misma pregunta, que también se
+ * pueden nombrar. `frente.fuente` ({ lectura, memoria, filas }): lo que hay en pantalla, para «@seleccion», «@aislado»…
+ * @returns {{ ok:boolean, pasos: object[], claves: Map<string,string[]>, pinturas: Map<string,object>, acciones: Map<string,object[]>,
+ *   valores: Map<string,object>, internos: object[] }}   todo menos `pasos` es para el panel, no para el modelo
  */
-export function ejecutarPasos(pasos, { filas, ctx, vocab, op = {} }) {
-    const claves = new Map(), pinturas = new Map();
+export function ejecutarPasos(pasos, { filas, ctx, vocab, op = {}, previos = null, fuente = null, frase = '', sinTope = false }) {
+    const claves = new Map(), pinturas = new Map(), acciones = new Map(), valores = new Map(), internos = [];
     const resultados = [];
-    if (!Array.isArray(pasos) || !pasos.length) return { ok: false, pasos: [{ ok: false, motivos: ['«pasos» tiene que ser una lista con al menos un paso.'] }], claves, pinturas };
-    if (pasos.length > MAX_PASOS) return { ok: false, pasos: [{ ok: false, motivos: [`Como mucho ${MAX_PASOS} pasos por pregunta.`] }], claves, pinturas };
+    const salida = r => ({ ...r, claves, pinturas, acciones, valores, internos });
+    if (!Array.isArray(pasos) || !pasos.length) return salida({ ok: false, pasos: [{ ok: false, motivos: ['«pasos» tiene que ser una lista con al menos un paso.'] }] });
+    const cuentas = pasos.filter(p => p?.calculo !== undefined).length;
+    if (!sinTope && (pasos.length - cuentas > MAX_PASOS || cuentas > MAX_CALCULOS)) return salida({ ok: false, pasos: [{ ok: false, motivos: [`Como mucho ${MAX_PASOS} pasos y ${MAX_CALCULOS} cálculos por consulta.`] }] });
+    const clavesDe = n => claves.get(n) ?? previos?.claves?.get(n);
     const nombres = new Set();
     for (const [n, paso] of pasos.entries()) {
         const nombre = paso?.nombre;
@@ -49,15 +62,24 @@ export function ejecutarPasos(pasos, { filas, ctx, vocab, op = {} }) {
         if (typeof nombre !== 'string' || !NOMBRE.test(nombre)) { fuera(`El nombre del paso ${n + 1} tiene que ser minúsculas, cifras y «_» (p. ej. «muros_n2»).`); continue; }
         if (nombres.has(nombre)) { fuera(`El nombre «${nombre}» está repetido.`); continue; }
         nombres.add(nombre);
+        if (paso.calculo !== undefined) {
+            if (paso.ficha !== undefined) { fuera('Un paso lleva «ficha» o «calculo», no los dos.'); continue; }
+            const c = calcularPaso(paso.calculo, new Map([...(previos?.valores || []), ...valores]));
+            if (!c.ok) { fuera(...c.motivos); continue; }
+            valores.set(nombre, { valor: c.valor, unidad: c.unidad, tabla: null });
+            resultados.push({ nombre, ok: true, calculo: true, cifra: c.cifra, entendi: c.entendi });
+            internos.push({ nombre, ok: true, cifra: c.cifra, entendi: c.entendi, valor: c.valor, filtros: [] });
+            continue;
+        }
         // { tipo:'elementos', de:'otro' } → las claves del paso «otro» (que tiene que haber ido bien y estar ANTES).
         let ficha = paso.ficha;
         const faltan = [];
         if (ficha && Array.isArray(ficha.filtros)) {
             ficha = { ...ficha, filtros: ficha.filtros.map(f => {
-                if (!f || f.tipo !== 'elementos' || f.de === undefined) return f;
+                if (!f || f.tipo !== 'elementos' || f.de === undefined || esReferencia(f.de)) return f;
                 const { de, ...resto } = f;
-                if (!claves.has(de)) { faltan.push(de); return f; }
-                return { ...resto, claves: claves.get(de), origen: de };
+                if (!clavesDe(de)) { faltan.push(de); return f; }
+                return { ...resto, claves: clavesDe(de), origen: de };
             }) };
         }
         if (faltan.length) {
@@ -66,18 +88,35 @@ export function ejecutarPasos(pasos, { filas, ctx, vocab, op = {} }) {
         }
         const v = validarFicha(ficha, { ctx, vocab });
         if (!v.ok) { fuera(...v.motivos); continue; }
-        const r = responder({ ...v.intento, frase: nombre }, filas, ctx, op);
+        const intento = { ...v.intento, frase: nombre };
+        const sinReferencia = resolverReferencias(intento, fuente, { ctx, vocab });
+        if (sinReferencia) { fuera(sinReferencia.texto); continue; }
+        if (ACCIONES_DEL_VISOR.includes(intento.accion)) {   // corte, vista anterior…: sin cifra, las hace el panel al terminar
+            acciones.set(nombre, accionesDe(intento, null, { frase }));
+            resultados.push({ nombre, ok: true, accion: intento.accion, cifra: 'Se hace en el visor al terminar tu respuesta.' });
+            continue;
+        }
+        const r = responder(intento, filas, ctx, op);
         if (r.tipo !== 'cifra') { fuera(r.texto); continue; }
+        r.notas = (r.notas || []).filter(n => !NOTAS_DE_HECHO.includes(n));   // aún no está hecho: lo dice el visor después
         claves.set(nombre, r.claves || []);
         if (r.pintar) pinturas.set(nombre, r.pintar);
+        const suyas = accionesDe(intento, r, { frase, soloPedidas: true });
+        if (suyas.length) acciones.set(nombre, suyas);
+        const valor = valorDeRespuesta(r);
+        valores.set(nombre, { valor: valor?.valor ?? null, unidad: valor?.unidad ?? '', tabla: r.tabla || null });
+        internos.push({ nombre, ok: true, cifra: r.cabeza ?? r.texto, notas: r.notas, entendi: r.entendi, elementos: (r.claves || []).length, valor: valor?.valor ?? null, filtros: intento.filtros,
+            tablaEntera: r.tabla ? [...r.tabla.filas.map(f => f.celdas), ...(r.tabla.total ? [r.tabla.total] : []), [r.tabla.filas.length]] : null, respuesta: r });
         resultados.push({
-            nombre, ok: true, cifra: r.cabeza ?? r.texto, notas: r.notas || [], entendi: r.entendi, elementos: (r.claves || []).length,
+            nombre, ok: true, cifra: r.cabeza ?? r.texto, notas: r.notas, entendi: r.entendi, elementos: (r.claves || []).length,
             ...(r.tabla ? { tabla: { columnas: r.tabla.columnas, filas: r.tabla.filas.slice(0, MAX_FILAS_DE_TABLA).map(f => f.celdas),
                 filasTotales: r.tabla.filas.length } } : {}),
             ...(v.ficha.ver ? { ver: v.ficha.ver } : {}), ...(r.pintar ? { pintar: true } : {}),
+            ...(suyas.length ? { enElVisor: `al terminar tu respuesta: ${suyas.map(a => a.que).join(', ')}` } : {}),
         });
     }
-    return { ok: resultados.every(r => r.ok), pasos: resultados, claves, pinturas };
+    for (const r of resultados) if (!r.ok) internos.push({ nombre: r.nombre, ok: false, motivos: r.motivos, filtros: [] });
+    return salida({ ok: resultados.every(r => r.ok), pasos: resultados });
 }
 
 /**
@@ -134,12 +173,17 @@ const descripcion = [
     'Consulta el modelo BIM cargado en el visor. NUNCA calcules tú una cifra: pídela aquí. Lanza uno o varios pasos;',
     'cada paso es una FICHA con un nombre, y un paso puede usar el resultado de otro anterior con el filtro',
     '{ "tipo": "elementos", "de": "<nombre>" }. Devuelve, por paso, la cifra, sus notas y una tabla recortada.',
-    `FICHA v1. accion: ${ACCIONES.join(' | ')}. ver: aislar | ocultar. pintar: { color } | { porGrupo: true }.`,
+    `FICHA v1. accion: ${ACCIONES.join(' | ')}. ver: aislar | ocultar. seleccionar: bool. acercar: bool. pintar: { color } | { porGrupo: true }.`,
+    'EN EL VISOR: ver, seleccionar, acercar y pintar van en la ficha de los elementos que tocan, y se pueden juntar; «corte» lleva un solo filtro nivel (corte horizontal sobre el piso de ese nivel);',
+    '«quitarCorte», «vistaAnterior», «quitarColores» y «mostrarTodo» van solas. Se hacen todas, en el orden de los pasos, al terminar tu respuesta; varios colores = un paso por color, y salen en una sola leyenda.',
     `filtros (todos a la vez; cada uno admite negado y, con porcentaje, enTotal): ${Object.entries(CAMPOS_DE_FILTRO).map(([t, c]) => `${t}{${c.join(',')}}`).join(' ')}.`,
     `medida: { medida: volumen|area|longitud|peso } | { columna }. agrupar: ${GRUPOS.join(' | ')} | { columna }. contarGrupos: bool.`,
     'ordenar: { dir: desc|asc, objetivo: grupos|elementos, limite? }. porcentaje: bool. sinRepetidos: bool (cuenta y suma cada elemento de Revit una vez aunque esté en dos modelos).',
     `revision: { tipo: ${REVISIONES.join(' | ')} } («vacio» lleva columna; «estandar» admite cumplen: true).`,
     `columna: una clave «Grupo::Nombre» del frente, un nombre común o una virtual (${VIRTUALES.join(', ')}). Colores: ${COLORES.map(c => c[0]).join(', ')} o #RRGGBB.`,
+    'PANTALLA: en «elementos», de: @seleccion | @aislado | @oculto | @pintado | @pintado:rojo | @vista | @anterior (los de la respuesta anterior). { "tipo": "mismo", "columna": "tipo", "de": "@seleccion" }: los del mismo tipo que lo seleccionado (también nivel, categoria, material…).',
+    `CUENTAS: un paso puede ser { "nombre", "calculo": { "op": ${OPERACIONES.join(' | ')}, "de": [a, b] } } en vez de una ficha. a y b son nombres de pasos anteriores (su cifra) o { "paso", "fila", "columna"? } (una celda de su tabla, la fila por su primera celda). diferencia = a − b; porcentaje = a / b × 100; razon = a / b; suma admite varios. Hasta ${MAX_CALCULOS} por consulta. Úsalas para TODO porcentaje, resta o suma que escribas.`,
+    'Un paso puede nombrar pasos de consultas anteriores de la misma pregunta.',
     'Si un paso no vale, se dice por qué y no hay cifra: corrige la ficha, no inventes el número.',
 ].join(' ');
 export const HERRAMIENTA = {
@@ -149,11 +193,12 @@ export const HERRAMIENTA = {
         type: 'object',
         properties: {
             pasos: {
-                type: 'array', minItems: 1, maxItems: MAX_PASOS,
+                type: 'array', minItems: 1, maxItems: MAX_PASOS + MAX_CALCULOS,
                 items: {
                     type: 'object',
-                    properties: { nombre: { type: 'string', description: 'minúsculas, cifras y _ ; p. ej. muros_n2' }, ficha: { type: 'object' } },
-                    required: ['nombre', 'ficha'],
+                    properties: { nombre: { type: 'string', description: 'minúsculas, cifras y _ ; p. ej. muros_n2' }, ficha: { type: 'object' },
+                        calculo: { type: 'object', properties: { op: { type: 'string', enum: OPERACIONES }, de: { type: 'array' } }, required: ['op', 'de'] } },
+                    required: ['nombre'],
                 },
             },
         },

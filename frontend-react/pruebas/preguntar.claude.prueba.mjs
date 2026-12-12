@@ -59,7 +59,7 @@ const PASOS_PUERTAS = [
         && r.costoUsd === 0.0712 && r.msClaude === 9100 && r.msFichas === 500 && r.msTotal > 0 && r.consultas === 2, JSON.stringify({ ...r, pasos: undefined }));
     caso('«Cómo lo calculé»: las fichas, con su vuelta', r.pasos.length === 2 && r.pasos[0].herramienta === 'buscar_columnas' && r.pasos[1].vuelta === 2
         && r.pasos[1].entrada.pasos === PASOS_PUERTAS && r.pasos[1].pasos[1].ok);
-    caso('lo visible: el último paso con «ver», con sus claves', r.visible?.nombre === 'puertas_n2' && r.visible.ver === 'aislar' && r.visible.claves.length === res2.pasos[1].elementos && r.visible.claves.length > 0);
+    caso('para el visor: aislar el paso con «ver», con sus claves', r.acciones.length === 1 && r.acciones[0].que === 'aislar' && r.acciones[0].claves.length === res2.pasos[1].elementos && r.acciones[0].claves.length > 0);
     caso('el avance se dice', avances[0] === 'Preguntando a Claude…' && avances.some(a => /vuelta 1/.test(a)) && avances.some(a => /escribiendo/.test(a)), avances.join(' / '));
     caso('etiqueta', etiquetaDeClaude(r) === 'Respondido con Claude · 2 consultas · 0,07 US$ · Claude 9,1 s + fichas 0,5 s · effort medium', etiquetaDeClaude(r));
 }
@@ -68,14 +68,14 @@ const PASOS_PUERTAS = [
     const { pedir } = backend(enCurso(1, 1, [{ id: 'p', nombre: 'consultar_modelo', entrada: { pasos: [{ nombre: 'muros', ficha: { accion: 'contar', filtros: [{ tipo: 'categoria', valores: ['Walls'] }], agrupar: ['nivel'], pintar: { porGrupo: true } } }] } }]),
         final('respondida', 'Pintados.'));
     const r = await preguntarAClaude({ pedir, scope: 'X', frase: 'pinta los muros por nivel', frente: { ...base, op: {} }, reloj });
-    caso('pintar: los grupos para el visor', r.visible?.pintar && typeof r.visible.pintar === 'object' && r.visible.ver === null, JSON.stringify(r.visible)?.slice(0, 200));
+    caso('pintar: los grupos para el visor, con su etiqueta, y sin aislar', r.acciones.length === 1 && r.acciones[0].que === 'pintar' && r.acciones[0].grupos.every(g => g.hex && g.etiqueta && g.claves.length), JSON.stringify(r.acciones)?.slice(0, 200));
 }
 
 {   // Sin respuesta completa no se aplica nada en el visor; la negativa se dice.
     const { pedir } = backend(enCurso(1, 1, [{ id: 'p', nombre: 'consultar_modelo', entrada: { pasos: PASOS_PUERTAS } }]),
         final('rechazada', 'Claude no responde a esta pregunta (motivo: cyber).', { motivo: 'cyber' }));
     const r = await preguntarAClaude({ pedir, scope: 'X', frase: 'x', frente: { ...base, op: {} }, reloj });
-    caso('refusal: estado, motivo y texto; nada en el visor', r.estado === 'rechazada' && r.motivo === 'cyber' && /no responde/.test(r.texto) && r.visible === null);
+    caso('refusal: estado, motivo y texto; nada en el visor', r.estado === 'rechazada' && r.motivo === 'cyber' && /no responde/.test(r.texto) && r.acciones.length === 0);
     caso('etiqueta de la negativa', etiquetaDeClaude(r).startsWith('Claude no respondió'));
 }
 

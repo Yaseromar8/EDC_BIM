@@ -7,12 +7,19 @@
 // CLAUDE (11-dic-2026, docs/visor/92): si la gramática no entiende la frase, o la frase es abierta («qué está mal»), y
 // el administrador de la obra lo tiene encendido, la pregunta va a Claude (lib/preguntar/conClaude.js). Claude no
 // calcula: pide fichas que se ejecutan aquí. La respuesta dice que es de Claude, cuánto costó y cuánto tardó.
+// OJOS, MANOS, COMPROBACIÓN Y APRENDER (11-dic-2026, docs/visor/93): la frase la resuelve lib/preguntar/motor.js, lo que
+// hay en pantalla lo lee y lo cambia lib/preguntar/manos.js (y dice lo que pasó de verdad), y este panel solo los une.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { crearVocabulario, entender, continuar } from '../lib/preguntar/entender.js';
+import { crearVocabulario, entender, intentoDeClaves, SOLO_DEL_VISOR } from '../lib/preguntar/entender.js';
 import { fichaDeIntento, validarFicha } from '../lib/preguntar/ficha.js';
 import { GRAMATICA, RELLENO } from '../lib/preguntar/sinonimos.js';
-import { columnasQuePide, contextoDelFrente, descripcionDelIntento, filtroBase, responder, responderSeleccion, valoresDelFrente } from '../lib/preguntar/responder.js';
+import { contextoDelFrente, descripcionDelIntento, valoresDelFrente } from '../lib/preguntar/responder.js';
+import { responderConGramatica, siguienteUltimo } from '../lib/preguntar/motor.js';
+import { aplicar, crearEstado, crearManos } from '../lib/preguntar/manos.js';
+import { crearMemoria, recordarTurno } from '../lib/preguntar/pantalla.js';
+import { textoConMarcas } from '../lib/preguntar/comprobar.js';
+import { pideEscribir } from '../lib/preguntar/entender.js';
 import { leer, guardar, anotarNoEntendida, quitarNoEntendida, aprendidaDe, aprender, olvidar, cambiarFrase } from '../lib/preguntar/almacenDelFrente.js';
 import { leerDelEquipo, guardarEnEquipo, restaurarEnEquipo, anotarEnEquipo, quitarDelEquipo, frasesQuitadas, pendientesDeSubir } from '../lib/preguntar/servidorDelFrente.js';
 import { preguntarAClaude, leerEstadoDeClaude, guardarAjustesDeClaude, esAbierta, etiquetaDeClaude } from '../lib/preguntar/conClaude.js';
@@ -32,7 +39,8 @@ const UNIDADES = ['mm', 'cm', 'm', 'pulgadas'];
 // ── Presentación (docs/visor/87) ─────────────────────────────────────────────────────────────────────────────
 // Lo que va entre «» (columnas, niveles, valores) sale como pastilla; un nombre largo se recorta por el principio,
 // porque lo que distingue es el final («…ST-000001»). En la cabeza, en negrita solo la cifra y la palabra que la sigue.
-const recortar = s => (s.length > 34 ? `…${s.slice(-32)}` : s);
+// Una frase («aísla las columnas del…») se recorta por el final.
+const recortar = s => (s.length <= 34 ? s : (s.match(/\s/g) || []).length > 2 ? `${s.slice(0, 32).trimEnd()}…` : `…${s.slice(-32)}`);
 const conPastillas = s => String(s ?? '').split(/«([^»]*)»/).map((x, i) => (i % 2
     ? <code key={i} className="preguntar-pastilla" title={x}>{recortar(x)}</code>
     : x));
@@ -66,22 +74,6 @@ function clavesDelFrente(filas) {
     for (let i = 0; i < filas.length; i += Math.max(1, Math.floor(filas.length / 3000))) for (const k of Object.keys(filas[i])) s.add(k);
     for (const k of columnasSinBajar(filas).keys()) s.add(k);
     return [...s].filter(k => k.includes('::') && !k.startsWith('__node__'));
-}
-
-/** Filas → [{urn, dbIds}] del visor, por la Rosetta (la misma traducción que usa la Planilla). */
-function itemsDelVisor(filas) {
-    const porUrn = new Map();
-    const dicc = window.rosettaToDbId || {};
-    const porSegura = new Map(Object.keys(dicc).map(k => [urnSegura(k), dicc[k]]));
-    for (const f of filas) {
-        const urn = f.source_urn || f.model_urn;
-        const mapa = dicc[urn] || porSegura.get(urnSegura(urn));
-        const id = mapa?.[f.external_id ?? f.dbId];
-        if (id == null) continue;
-        if (!porUrn.has(urn)) porUrn.set(urn, []);
-        porUrn.get(urn).push(Number(id));
-    }
-    return [...porUrn].map(([urn, dbIds]) => ({ urn, dbIds }));
 }
 
 /** La caja de un elemento en el visor, redondeada a 1 mm (para «duplicados»). */
@@ -131,18 +123,26 @@ async function leerColumnasConTope(filas, claves, { soloFilas = null, alAvanzar 
     const faltan = modelosQueFaltan(filas, claves, soloFilas);
     return { faltan, motivo: faltan.length ? (motivo || 'no llegaron') : null };
 }
-const avisoDeFaltan = (claves, { faltan, motivo }) => {
-    const que = claves.length <= 3 ? claves.map(nombreCorto).join(', ') : `${claves.length} columnas`;
-    const lista = faltan.slice(0, 4).map(m => m.nombre).join(', ') + (faltan.length > 4 ? ` y ${faltan.length - 4} más` : '');
-    return { tipo: 'aviso', reintentar: true,
-        texto: `No terminé de leer ${que} en ${faltan.length === 1 ? 'un modelo' : `${faltan.length} modelos`}: ${lista} (${motivo}). `
-            + `Sin ${faltan.length === 1 ? 'ese modelo' : 'esos modelos'} la cifra estaría incompleta, así que no la doy.` };
-};
 
 /** ¿El inventario del frente está cargando? `null` mientras carga; una lista (aunque vacía) cuando llegó (App.tagInventory). */
 const PLAZO_INVENTARIO_EN_CAMINO = 120000;   // el mismo que Filtros (filterRuntimeBridge)
 const inventarioCargando = () => !Array.isArray(window.postgresInventory)
     || (typeof window.__inventarioEnCamino === 'number' && window.__inventarioEnCamino > 0 && Date.now() - window.__inventarioEnCamino < PLAZO_INVENTARIO_EN_CAMINO);
+
+/**
+ * Las propiedades de lo seleccionado, para Claude: se leen las que falten (pocos elementos, hasta ESPERA_DE_LA_SELECCION).
+ * → los nombres de las que no llegaron a tiempo: se lo decimos, y las pide con una ficha si le hacen falta.
+ */
+async function leerLoSeleccionado(filas, ctx, lectura, poner) {
+    const sel = lectura?.seleccion?.claves || [];
+    if (!sel.length || sel.length > 8) return [];
+    const set = new Set(sel), solo = f => set.has(inventoryRowKey(f));
+    const cols = [...new Set([...ctx.columnasNecesarias, ...(ctx.clavePartida ? [ctx.clavePartida] : []), ...ctx.principales.map(([, k]) => k)])].filter(k => k && k.includes('::'));
+    if (!cols.some(k => modelosQueFaltan(filas, [k], solo).length)) return [];
+    poner({ avance: 'Leyendo lo seleccionado…' });
+    await Promise.race([leerColumnasConTope(filas, cols, { soloFilas: solo }), new Promise(r => setTimeout(r, ESPERA_DE_LA_SELECCION))]);
+    return cols.filter(k => modelosQueFaltan(filas, [k], solo).length).map(nombreCorto);
+}
 
 /** ¿Puede ser una categoría la palabra que no se entendió? «placas» sí; «porcentaje», «más», «7» no. */
 const puedeSerCategoria = d => !d.numero && /^[a-zñ ]+$/.test(d.escrito) && d.escrito.split(' ').every(p => p.length >= 4 && !GRAMATICA.has(p) && !RELLENO.has(p));
@@ -176,77 +176,13 @@ function catalogoDeFilas(todas) {
 }
 
 /**
- * PINTAR Y FILTROS (10-dic-2026, docs/visor/89 §5). El visor tiene un solo juego de colores. Al pintar o quitar colores
- * desde aquí, el tema de Filtros se apaga de verdad (`filtros-soltar-colores`: se desmarca, no se queda marcado sin
- * verse). Y cuando Filtros vuelve a encender un tema (`filtros-toman-colores`), lo pintado desde aquí se quita antes,
- * para que no queden tonos de los dos. El oyente vive en el módulo: vale aunque el panel esté cerrado.
+ * LO QUE PREGUNTAR HIZO EN EL VISOR vive en el módulo: cerrar el panel no lo borra. Y cuando Filtros vuelve a encender
+ * un tema (`filtros-toman-colores`), lo pintado desde aquí se quita antes: el visor tiene un solo juego de colores
+ * (docs/visor/89 §5).
  */
-let pintadoDesdeAqui = false;
-function quitarMisColores() {
-    if (!pintadoDesdeAqui) return;
-    pintadoDesdeAqui = false;
-    const viewer = window.__mainViewer || window.NOP_VIEWER;
-    for (const m of viewer?.getAllModels?.() || []) viewer.clearThemingColors(m);
-}
-if (typeof window !== 'undefined') window.addEventListener('filtros-toman-colores', quitarMisColores);
-
-/** Pinta elementos (filas) por color en el visor, a trozos para no congelar la página (como Filtros). */
-async function pintarEnVisor(filas, grupos) {
-    const viewer = window.__mainViewer || window.NOP_VIEWER;
-    const THREE = window.THREE;
-    if (!viewer || !THREE) return;
-    window.dispatchEvent(new CustomEvent('filtros-soltar-colores'));
-    pintadoDesdeAqui = true;
-    const color = new Map();
-    for (const g of grupos) for (const k of g.claves) color.set(k, g.hex);
-    const porColor = new Map();
-    for (const f of filas) { const hex = color.get(inventoryRowKey(f)); if (hex) { if (!porColor.has(hex)) porColor.set(hex, []); porColor.get(hex).push(f); } }
-    const modelos = new Map(viewer.getAllModels().map(m => [urnSegura(m.getData()?.urn), m]));
-    for (const m of modelos.values()) viewer.clearThemingColors(m);
-    let hechos = 0;
-    for (const [hex, fs] of porColor) {
-        const rgb = parseInt(hex.slice(1), 16);
-        const v4 = new THREE.Vector4(((rgb >> 16) & 255) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255, 0.6);
-        for (const it of itemsDelVisor(fs)) {
-            const m = modelos.get(urnSegura(it.urn));
-            if (!m) continue;
-            for (const id of it.dbIds) {
-                viewer.setThemingColor(id, v4, m, false);
-                if (++hechos % 5000 === 0) await new Promise(r => setTimeout(r, 0));   // como Filters: rAF se para con la pestaña oculta
-            }
-        }
-    }
-    viewer.impl?.invalidate?.(true, true, true);
-}
-function quitarColoresDelVisor() {
-    window.dispatchEvent(new CustomEvent('filtros-soltar-colores'));
-    pintadoDesdeAqui = false;
-    const viewer = window.__mainViewer || window.NOP_VIEWER;
-    for (const m of viewer?.getAllModels?.() || []) viewer.clearThemingColors(m);
-    viewer?.impl?.invalidate?.(true, true, true);
-}
-
-/** Las filas que están seleccionadas en el visor. */
-function filasSeleccionadas(filas) {
-    const viewer = window.__mainViewer || window.NOP_VIEWER;
-    const sel = new Set();
-    for (const s of viewer?.getAggregateSelection?.() || []) {
-        const urn = s.model.getData()?.urn;
-        const ext = window.rosettaToExtId?.[urn] || window.rosettaToExtId?.[urnSegura(urn)] || {};
-        for (const id of s.selection) if (ext[id] != null) sel.add(`${urnSegura(urn)}|${ext[id]}`);
-    }
-    return sel.size ? filas.filter(f => sel.has(`${urnSegura(f.source_urn || f.model_urn)}|${f.external_id}`)) : [];
-}
-
-/** Oculta en el visor los elementos de estas claves. */
-function ocultarEnVisor(filas, claves) {
-    const viewer = window.__mainViewer || window.NOP_VIEWER;
-    const set = new Set(claves);
-    for (const it of itemsDelVisor(filas.filter(f => set.has(inventoryRowKey(f))))) {
-        const m = viewer?.getAllModels().find(x => urnSegura(x.getData()?.urn) === urnSegura(it.urn));
-        if (m) viewer.hide(it.dbIds, m);
-    }
-}
+const enElVisor = crearEstado();
+if (typeof window !== 'undefined') window.addEventListener('filtros-toman-colores', () => crearManos({ filas: [], estado: enElVisor }).soltarColores());
+const ESPERA_DE_LA_SELECCION = 4000;   // lo que se espera a leer las propiedades de lo seleccionado antes de preguntar a Claude
 
 const PreguntarPanel = ({ models = [], onClose = null }) => {
     const [texto, setTexto] = useState('');
@@ -257,6 +193,7 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
     const lista = useRef(null);
     const esperando = useRef(new Map());   // turnos preguntados mientras cargaba el modelo: id -> { frase, op }
     const ultimo = useRef(null);   // el intento de la última respuesta con cifra: para «¿y en el segundo nivel?», «aíslalas»
+    const memoria = useRef(crearMemoria());   // las últimas preguntas con su cifra y sus fichas: «ellas», y para Claude
 
     // Abierto a la derecha, el cubo de vistas del visor se corre a su izquierda para que no quede tapado.
     const lateral = !!onClose;
@@ -358,11 +295,8 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
     const vocabRef = useRef(vocab);
     vocabRef.current = vocab;
 
-    const aislar = useCallback((clavesFila) => {
-        const set = new Set(clavesFila);
-        const elegidas = filas.filter(f => set.has(inventoryRowKey(f)));
-        window.dispatchEvent(new CustomEvent('viewer-select', { detail: { items: itemsDelVisor(elegidas), encuadrar: true } }));
-    }, [filas]);
+    const manos = useMemo(() => crearManos({ filas, ctx, crearCaja: crearCajaDe, estado: enElVisor }), [filas, ctx]);
+    const aislar = useCallback((clavesFila, frase = '') => { manos.guardarVista(); if (!manos.aislar(clavesFila, frase).ok) manos.descartarVista(); }, [manos]);
     const verEnPlanilla = useCallback((clavesFila) => {
         window.dispatchEvent(new CustomEvent('inventory-isolation-sync', { detail: { elementKeys: clavesFila, isolatedExtIds: clavesFila } }));
         window.dispatchEvent(new CustomEvent('preguntar-abrir-planilla'));
@@ -393,119 +327,68 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
             esperando.current.set(id, { frase, op: opTurno });
             return;
         }
-        let intento = null, respuesta, deAprendida = null, aprendidaQueNoVale = null;
+        let r = { intento: null, respuesta: null, acciones: [] };
+        const corregida = op.ignorar?.length || op.ajustar || op.vocab || op.sinClaude;
+        const avance = cols => (h, t) => t && poner({ avance: `Leyendo ${cols === ctx.columnasNecesarias ? 'categorías y niveles' : cols.length <= 3 ? cols.map(nombreCorto).join(', ') : `${cols.length} columnas`}: ${h} de ${t} ${t === 1 ? 'modelo' : 'modelos'}…` });
+        const leerColumnas = (cols, soloFilas = null) => leerColumnasConTope(filas, cols, { soloFilas, alAvanzar: avance(cols) });
+        const fuente = { lectura: manos.leer(), memoria: memoria.current, filas };   // lo que hay en pantalla AHORA
         // CLAUDE: lo que la gramática no entiende, o una frase abierta (esta va DIRECTA, sin que la gramática aísle ni
         // pinte nada antes). Lo que el usuario ya corrigió (sin una palabra, con una columna elegida, con un sinónimo
-        // nuevo) se queda en la gramática; «Responder sin Claude» también.
-        const corregida = op.ignorar?.length || op.ajustar || op.vocab || op.sinClaude;
-        const directaAClaude = claudeRef.current.disponible && !corregida && esAbierta(frase);
-        if (!directaAClaude) try {
-            if (!vocabRef.current && !op.vocab) await listo.current;
-            const v = op.vocab || vocabRef.current || crearVocabulario({ ...valoresDelFrente(filas, ctx), columnas: claves, sinonimos });
-            // Una frase aprendida en este frente (Parte 3, doc 91) responde con su ficha, validada contra el frente de hoy.
-            const aprendida = !op.ignorar?.length && !op.ajustar ? aprendidaDe(aprendidasRef.current, frase) : null;
-            if (aprendida) {
-                const va = validarFicha(aprendida.ficha, { ctx, vocab: v });
-                if (va.ok) { intento = { ...va.intento, frase }; deAprendida = aprendida; } else aprendidaQueNoVale = va.motivos;
-            }
-            if (!intento) intento = entender(frase, v, { ignorar: op.ignorar || [] });
-            // Seguir la pregunta anterior: «¿y en el segundo nivel?», «aíslalas», «solo los de arquitectura».
-            const sinAnterior = intento.seguimiento === 'fuerte' && !ultimo.current && !intento.dudas.length;
-            if (intento.seguimiento && ultimo.current) intento = continuar(ultimo.current, intento);
-            op.ajustar?.(intento);
-            const viewer = window.__mainViewer || window.NOP_VIEWER;
-            const limpio = !intento.dudas.length && intento.accion !== 'noPuedo' && !intento.ausentes.length && !sinAnterior;
-            // La ficha (docs/visor/89): toda frase se traduce a la consulta estructurada y se valida; es el contrato.
-            const ficha = limpio && !['seleccionado', 'planta'].includes(intento.accion) ? fichaDeIntento(intento) : null;
-            const validada = ficha ? validarFicha(ficha, { ctx, vocab: v }) : null;
-
-            // Las columnas que faltan, solo de los modelos con filas que interesan; el avance se ve, la caja sigue libre.
-            const sel = intento.accion === 'seleccionado' ? filasSeleccionadas(filas) : null;
-            const pedir = limpio ? columnasQuePide(intento, ctx) : [];
-            let incompleta = null;
-            if (limpio) {   // categoría y niveles en TODOS los modelos (sin ellos no se sabe qué filas cumplen)
-                const lectura = await leerColumnasConTope(filas, ctx.columnasNecesarias, {
-                    alAvanzar: (h, t) => t && poner({ avance: `Leyendo categorías y niveles: ${h} de ${t} ${t === 1 ? 'modelo' : 'modelos'}…` }),
-                });
-                if (lectura.faltan.length) incompleta = avisoDeFaltan(ctx.columnasNecesarias, lectura);
-            }
-            if (pedir.length && !incompleta) {
-                const deSel = sel && new Set(sel.map(inventoryRowKey));
-                const soloFilas = deSel ? (f => deSel.has(inventoryRowKey(f))) : filtroBase(intento, ctx);
-                const nombres = pedir.length <= 3 ? pedir.map(nombreCorto).join(', ') : `${pedir.length} columnas`;
-                const lectura = await leerColumnasConTope(filas, pedir, {
-                    soloFilas,
-                    alAvanzar: (h, t) => t && poner({ avance: `Leyendo ${nombres}: ${h} de ${t} ${t === 1 ? 'modelo' : 'modelos'}…` }),
-                });
-                if (lectura.faltan.length) incompleta = avisoDeFaltan(pedir, lectura);
-            }
-
-            if (incompleta) {
-                respuesta = incompleta;
-            } else if (sinAnterior) {
-                respuesta = { tipo: 'pide', texto: '¿Sobre qué? No hay una pregunta anterior en esta conversación: escribe la pregunta entera («las puertas del segundo nivel»).' };
-            } else if (validada && !validada.ok) {
-                respuesta = { tipo: 'aviso', texto: `No pude armar la consulta: ${validada.motivos.join(' ')}` };
-            } else if (limpio && intento.accion === 'quitarColores') {
-                quitarColoresDelVisor();
-                respuesta = { tipo: 'aviso', texto: 'Colores quitados.' };
-            } else if (limpio && intento.accion === 'mostrarTodo') {
-                viewer?.showAll?.();
-                window.dispatchEvent(new CustomEvent(EVENTOS.MOSTRAR_TODO));
-                window.dispatchEvent(new CustomEvent('inventory-isolation-sync', { detail: { elementKeys: [], isolatedExtIds: [] } }));
-                respuesta = { tipo: 'aviso', texto: 'Todo el modelo a la vista.' };
-            } else if (limpio && intento.accion === 'planta') {
-                respuesta = { tipo: 'aviso', texto: 'Vista en planta.' };
-            } else if (limpio && intento.accion === 'seleccionado') {
-                const enVisor = (viewer?.getAggregateSelection?.() || []).reduce((s, x) => s + x.selection.length, 0);
-                respuesta = !sel.length && enVisor
-                    ? { tipo: 'aviso', texto: `Hay ${enVisor.toLocaleString('es-PE')} ${enVisor === 1 ? 'elemento seleccionado' : 'elementos seleccionados'} en el visor, pero ninguno tiene fila en el inventario de este frente (suelen ser piezas internas o de otro frente).` }
-                    : responderSeleccion(sel, ctx);
-            } else {
-                respuesta = responder(intento, filas, ctx, { cajaDe: intento.revision?.tipo === 'duplicados' ? crearCajaDe() : null,
-                    catalogoDe: intento.accion === 'catalogo' ? catalogoDeFilas(filas) : null });
-                if (respuesta.tipo === 'cifra') { respuesta.ficha = ficha; ultimo.current = intento; }
-                if (respuesta.tipo === 'cifra' && respuesta.pintar) await pintarEnVisor(filas, respuesta.pintar);
-                if (respuesta.tipo === 'cifra' && respuesta.claves?.length) {
-                    if (intento.accion === 'ocultar' || intento.tambien?.includes('ocultar')) ocultarEnVisor(filas, respuesta.claves);
-                    else if (respuesta.aislar) aislar(respuesta.claves);
-                }
-            }
-            if (limpio && (intento.accion === 'planta' || intento.tambien?.includes('planta'))) {
-                const cubo = viewer?.getExtension?.('Autodesk.ViewCubeUi');
-                try { cubo?.setViewCube ? cubo.setViewCube('top') : viewer?.setViewCube?.('top'); } catch { /* sin cubo */ }
+        // nuevo) se queda en la gramática; «Responder sin Claude» también. Una frase aprendida no vuelve a Claude.
+        const aprendida = !op.ignorar?.length && !op.ajustar ? aprendidaDe(aprendidasRef.current, frase) : null;
+        const directaAClaude = claudeRef.current.disponible && !corregida && !aprendida && !pideEscribir(frase) && esAbierta(frase);
+        let v = op.vocab || vocabRef.current;
+        try {
+            if (!v) { await listo.current; v = vocabRef.current || crearVocabulario({ ...valoresDelFrente(filas, ctx), columnas: claves, sinonimos }); }
+            if (!directaAClaude) {
+                r = await responderConGramatica(frase, { filas, ctx, vocab: v, fuente, ultimo: ultimo.current, leerColumnas, aprendida, ignorar: op.ignorar, ajustar: op.ajustar,
+                    op: i => ({ cajaDe: !i || i.revision?.tipo === 'duplicados' ? crearCajaDe() : null, catalogoDe: !i || i.accion === 'catalogo' ? catalogoDeFilas(filas) : null }) });
             }
         } catch (err) {
-            respuesta = { tipo: 'aviso', texto: `No pude responder: ${err?.message || err}` };
+            r = { intento: null, acciones: [], respuesta: { tipo: 'aviso', texto: `No pude responder: ${err?.message || err}` } };
         }
+        let { respuesta } = r;
+        const { intento, deAprendida, aprendidaQueNoVale } = r;
         if (directaAClaude || (claudeRef.current.disponible && !corregida && !deAprendida && respuesta?.tipo === 'duda')) {
             const gramatica = respuesta || null;
             try {
-                if (!vocabRef.current) await listo.current;
                 let caja;
                 const hayVisor = !!(window.__mainViewer || window.NOP_VIEWER);
-                const frenteClaude = {
-                    filas, ctx, vocab: vocabRef.current || crearVocabulario({ ...valoresDelFrente(filas, ctx), columnas: claves, sinonimos }),
-                    op: { cajaDe: hayVisor ? (f => (caja === undefined ? (caja = crearCajaDe()) : caja)?.(f) ?? null) : null, catalogoDe: catalogoDeFilas(filas) },
-                    leerColumnas: (columnas, soloFilas) => leerColumnasConTope(filas, columnas, {
-                        soloFilas, alAvanzar: (h, t) => t && poner({ avance: `Leyendo ${columnas.length <= 3 ? columnas.map(nombreCorto).join(', ') : `${columnas.length} columnas`}: ${h} de ${t} ${t === 1 ? 'modelo' : 'modelos'}…` }),
-                    }),
-                };
-                const c = await preguntarAClaude({ pedir: pedirPlanilla, scope: frente, frase, frente: frenteClaude, alAvanzar: a => poner({ avance: a }) });
-                if (c.tipo === 'claude') {
-                    respuesta = { ...c, gramatica };
-                    const vis = c.visible;
-                    if (vis?.pintar) await pintarEnVisor(filas, vis.pintar);
-                    if (vis?.claves?.length) { if (vis.ver === 'ocultar') ocultarEnVisor(filas, vis.claves); else if (vis.ver === 'aislar') aislar(vis.claves); }
-                } else respuesta = { tipo: 'aviso', texto: `Claude: ${c.texto}`, gramatica };
+                const frenteClaude = { filas, ctx, vocab: v, fuente, leerColumnas,
+                    op: { cajaDe: hayVisor ? (f => (caja === undefined ? (caja = crearCajaDe()) : caja)?.(f) ?? null) : null, catalogoDe: catalogoDeFilas(filas) } };
+                const sinLeer = await leerLoSeleccionado(filas, ctx, fuente.lectura, poner);
+                const c = await preguntarAClaude({ pedir: pedirPlanilla, scope: frente, frase, frente: frenteClaude, sinLeer, alAvanzar: a => poner({ avance: a }) });
+                respuesta = c.tipo === 'claude' ? { ...c, gramatica } : { tipo: 'aviso', texto: `Claude: ${c.texto}`, gramatica };
+                r = { ...r, acciones: c.acciones || [], planta: false };
             } catch (err) {
                 respuesta = { tipo: 'aviso', texto: `No pude preguntar a Claude: ${err?.message || err}`, gramatica };
             }
             recargarClaude();   // el gasto de hoy
         }
-        const notaAprendida = deAprendida ? `Frase aprendida en este frente${deAprendida.como ? `, enseñada como «${deAprendida.como}»` : ''}.`
+        // LAS MANOS: lo que se pidió en el visor, en orden; y lo que pasó de verdad, leído del visor.
+        if (r.acciones?.length) {
+            poner({ avance: 'Cambiando la vista…' });
+            try { respuesta = { ...respuesta, hecho: await aplicar(manos, r.acciones) }; }
+            catch (err) { respuesta = { ...respuesta, hecho: [{ ok: false, texto: `El visor no pudo: ${err?.message || err}` }] }; }
+            if (!respuesta.texto && !respuesta.cabeza) respuesta = { ...respuesta, texto: respuesta.hecho.map(h => h.texto).join(' '), hecho: respuesta.hecho.filter(h => h.detalle).map(h => ({ ...h, texto: h.detalle })) };
+        }
+        if (r.planta) {
+            const viewer = window.__mainViewer || window.NOP_VIEWER, cubo = viewer?.getExtension?.('Autodesk.ViewCubeUi');
+            try { cubo?.setViewCube ? cubo.setViewCube('top') : viewer?.setViewCube?.('top'); } catch { /* sin cubo */ }
+        }
+        const notaAprendida = deAprendida ? `Frase aprendida en este frente${deAprendida.como ? `, enseñada como «${deAprendida.como}»` : deAprendida.pasos ? ' de una respuesta de Claude. Las cifras son de ahora, calculadas sin Claude' : ''}.`
             : aprendidaQueNoVale ? `La frase aprendida ya no vale en este frente (${aprendidaQueNoVale.join(' ')}); se entendió de nuevo.` : '';
-        if (notaAprendida && respuesta?.cabeza) respuesta = { ...respuesta, notas: [notaAprendida, ...(respuesta.notas || [])], texto: `${respuesta.texto} ${notaAprendida}` };
+        if (notaAprendida && (respuesta?.cabeza || respuesta?.resultados)) respuesta = { ...respuesta, notas: [notaAprendida, ...(respuesta.notas || [])] };
+        // MEMORIA: la frase, su cifra y sus fichas. Con elementos, la siguiente puede decir «ellas».
+        if (respuesta.tipo === 'claude') {
+            if (respuesta.elementos.length) ultimo.current = intentoDeClaves(respuesta.elementos, `la respuesta de Claude a «${frase.slice(0, 60)}»`);
+        } else ultimo.current = siguienteUltimo({ ...r, respuesta }, ultimo.current);
+        if (respuesta.tipo === 'cifra' || respuesta.tipo === 'claude' || respuesta.hecho?.length) {
+            const hecho = (respuesta.hecho || []).map(h => h.texto).join(' ');
+            recordarTurno(memoria.current, { frase, cifra: [respuesta.tipo === 'claude' ? respuesta.texto : respuesta.cabeza || respuesta.texto, hecho && `En el visor: ${hecho}`].filter(Boolean).join(' '),
+                fichas: respuesta.tipo === 'claude' ? respuesta.pasos.filter(p => p.herramienta === 'consultar_modelo').flatMap(p => p.entrada?.pasos || []) : respuesta.fichas || (r.ficha ? [r.ficha] : []),
+                claves: respuesta.deLaVista ? null : respuesta.tipo === 'claude' ? respuesta.elementos : respuesta.claves });
+        }
         // «No entendí»: se anota por frente para enseñarla luego (Referencias).
         const deGramatica = respuesta?.gramatica || respuesta;   // si respondió Claude, la frase sigue sin entenderse aquí
         if (deGramatica?.tipo === 'duda' && deGramatica.dudas?.length) {
@@ -515,7 +398,7 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
         }
         poner({ intento, respuesta, avance: null, ms: Math.round(performance.now() - t0), aprendida: !!deAprendida });
         bajar();
-    }, [filas, ctx, claves, sinonimos, aislar, bajar, frente, recargarClaude]);
+    }, [filas, ctx, claves, sinonimos, manos, bajar, frente, recargarClaude]);
 
     // Lo que se edita en «Referencias» (y «Recordar» en una respuesta): se guarda por frente.
     const quitarNoEntendidas = useCallback(nueva => {
@@ -540,8 +423,8 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
             setAprendidas(n); persistir('aprendidas', n);
         }
     }, [frente, persistir, quitarNoEntendidas, recargarDelEquipo]);
-    const recordar = useCallback((frase, ficha, { entendi = '', como = null } = {}) => {
-        const n = aprender(aprendidasRef.current, frase, ficha, { entendi, como });
+    const recordar = useCallback((frase, ficha, { entendi = '', como = null, pasos = null } = {}) => {
+        const n = aprender(aprendidasRef.current, frase, ficha, { entendi, como, pasos });
         setAprendidas(n); persistir('aprendidas', n);
         quitarNoEntendidas(quitarNoEntendida(noEntendidasRef.current, frase));
     }, [persistir, quitarNoEntendidas]);
@@ -553,7 +436,7 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
         if (i.dudas.length) return { ok: false, motivo: `Tampoco entiendo ${i.dudas.map(d => `«${d.escrito}»`).join(' ')}. Escríbelo de otra forma.` };
         if (i.accion === 'noPuedo' || i.ausentes.length) return { ok: false, motivo: 'Eso no da una cifra en este frente.' };
         if (i.seguimiento === 'fuerte') return { ok: false, motivo: 'Escribe la pregunta entera, sin «esos» ni «y en…».' };
-        if (['seleccionado', 'planta', 'nada'].includes(i.accion)) return { ok: false, motivo: 'Eso no se puede guardar como consulta.' };
+        if (['seleccionado', 'planta', 'nada', 'queVeo'].includes(i.accion) || SOLO_DEL_VISOR.includes(i.accion)) return { ok: false, motivo: 'Eso no se puede guardar como consulta.' };
         const ficha = fichaDeIntento(i);
         const va = validarFicha(ficha, { ctx, vocab: v });
         if (!va.ok) return { ok: false, motivo: va.motivos.join(' ') };
@@ -631,7 +514,7 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
             <div className="preguntar-cabeza">
                 <span className="preguntar-titulo"><IconoPreguntar />Preguntar</span>
                 <span className="preguntar-cabeza-acciones">
-                    {historial.length > 0 && pestana === 'conversacion' && <button className="preguntar-nueva" onClick={() => { setHistorial([]); ultimo.current = null; }} title="Nueva conversación" aria-label="Nueva conversación">+</button>}
+                    {historial.length > 0 && pestana === 'conversacion' && <button className="preguntar-nueva" onClick={() => { setHistorial([]); ultimo.current = null; memoria.current = crearMemoria(); }} title="Nueva conversación" aria-label="Nueva conversación">+</button>}
                     {onClose && <button className="preguntar-cerrar" onClick={onClose} title="Cerrar" aria-label="Cerrar">×</button>}
                 </span>
             </div>
@@ -662,42 +545,32 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
                         <div key={h.id} className="preguntar-turno">
                             <div className="preguntar-pregunta">{h.pregunta}{h.op?.ignorar?.length ? <span className="preguntar-tenue"> (sin {h.op.ignorar.map(x => `«${x}»`).join(' ')})</span> : null}</div>
                             {!r && <div className="preguntar-avance"><LogoTrazo className="preguntar-trazo" alto={14} grosor={34} modo="bucle" velocidad={1.1} />{h.avance}</div>}
-                            {r?.tipo === 'claude' && <RespuestaDeClaude r={r} aislar={aislar} verEnPlanilla={verEnPlanilla}
+                            {r?.tipo === 'claude' && <RespuestaDeClaude r={r} aislar={k => aislar(k, h.pregunta)} verEnPlanilla={verEnPlanilla}
+                                aprendida={!!aprendidaDe(aprendidas, h.pregunta)}
+                                guardar={equipo.puedeEditar && r.paraAprender?.some(p => p.ficha) ? (() => recordar(h.pregunta, r.paraAprender.find(p => p.ficha).ficha, { entendi: `${r.paraAprender.length === 1 ? '1 consulta' : `${r.paraAprender.length} consultas`} de Claude`, pasos: r.paraAprender })) : null}
                                 sinClaude={() => preguntar(h.pregunta, { sinClaude: true })} />}
                             {r && r.tipo !== 'claude' && (
                                 <div className={`preguntar-respuesta preguntar-${r.tipo}`}>
                                     {problema && <div className="preguntar-problema">{conPastillas(r.texto)}</div>}
                                     {!problema && r.cabeza && <div className="preguntar-cifra">{conCifra(r.cabeza)}</div>}
                                     {!problema && r.cabeza && r.notas?.map((n, i) => <p key={i} className="preguntar-nota">{conPastillas(n)}</p>)}
-                                    {!problema && !r.cabeza && <div className={r.tipo === 'cifra' ? 'preguntar-cifra' : 'preguntar-aviso-texto'}>{r.tipo === 'cifra' ? conCifra(r.texto) : conPastillas(r.texto)}</div>}
+                                    {r.resultados?.length > 0 && r.notas?.map((n, i) => <p key={i} className="preguntar-nota">{conPastillas(n)}</p>)}
+                                    {r.resultados?.map(x => (
+                                        <div key={x.nombre} className="preguntar-resultado">
+                                            <div className="preguntar-cifra">{conCifra(x.cifra)}</div>
+                                            <p className="preguntar-nota">{conPastillas(x.entendi)}</p>
+                                            {x.notas.map((n, i) => <p key={i} className="preguntar-nota">{conPastillas(n)}</p>)}
+                                            {x.tabla && <TablaDeRespuesta tabla={x.tabla} copiar={copiar} aislar={k => aislar(k, h.pregunta)} />}
+                                        </div>
+                                    ))}
+                                    {!problema && !r.cabeza && !r.resultados && <div className={r.tipo === 'cifra' ? 'preguntar-cifra' : 'preguntar-aviso-texto'}>{r.tipo === 'cifra' ? conCifra(r.texto) : conPastillas(r.texto)}</div>}
+                                    <EnElVisor hecho={r.hecho} />
                                     {opciones(h)}
                                     {r.reintentar && <button className="preguntar-boton" onClick={() => preguntar(h.pregunta, { ...h.op, turno: h.id })}>Reintentar</button>}
-                                    {r.tabla && (() => {
-                                        const numericas = r.tabla.columnas.map((_, j) => r.tabla.filas.length > 0 && r.tabla.filas.every(f => f.celdas[j] === '—' || NUMERICA.test(String(f.celdas[j]))));
-                                        const celda = (c, j, i = -1) => <td key={j} className={numericas[j] ? 'preguntar-num' : undefined}>
-                                            {j === 0 && i >= 0 && r.tabla.colores?.[i] && <span className="preguntar-muestra" style={{ background: r.tabla.colores[i] }} aria-hidden="true" />}{c}</td>;
-                                        return (
-                                            <div className="preguntar-tabla-caja">
-                                                <div className="preguntar-tabla-barra">
-                                                    <span>{r.tabla.filas.length.toLocaleString('es-PE')} {r.tabla.filas.length === 1 ? 'fila' : 'filas'}</span>
-                                                    <button onClick={() => copiar(r.tabla)} title="Copiar la tabla (para Excel)" aria-label="Copiar la tabla"><IconoCopiar /></button>
-                                                </div>
-                                                <table className="preguntar-tabla">
-                                                    <thead><tr>{r.tabla.columnas.map((c, i) => <th key={i} className={numericas[i] ? 'preguntar-num' : undefined}>{c}</th>)}</tr></thead>
-                                                    <tbody>{r.tabla.filas.slice(0, MAX_FILAS_TABLA).map((f, i) => (
-                                                        <tr key={i} title="Aislar estos elementos" onClick={() => f.claves?.length && aislar(f.claves)}>
-                                                            {f.celdas.map((c, j) => celda(c, j, i))}
-                                                        </tr>
-                                                    ))}</tbody>
-                                                    {r.tabla.total && <tfoot><tr>{r.tabla.total.map((c, j) => celda(c, j))}</tr></tfoot>}
-                                                </table>
-                                                {r.tabla.filas.length > MAX_FILAS_TABLA && <div className="preguntar-tenue preguntar-tabla-pie">Se muestran {MAX_FILAS_TABLA} de {r.tabla.filas.length} filas; copiar las lleva todas.</div>}
-                                            </div>
-                                        );
-                                    })()}
+                                    {r.tabla && <TablaDeRespuesta tabla={r.tabla} copiar={copiar} aislar={k => aislar(k, h.pregunta)} />}
                                     {r.tipo === 'cifra' && r.claves?.length > 0 && (
                                         <div className="preguntar-acciones">
-                                            <button onClick={() => aislar(r.claves)}>Aislar</button>
+                                            <button onClick={() => aislar(r.claves, h.pregunta)}>Aislar</button>
                                             <button onClick={() => verEnPlanilla(r.claves)}>Ver en la Planilla</button>
                                             {r.ficha && equipo.puedeEditar && !h.aprendida && (h.op?.ignorar?.length || h.op?.ajustar || h.op?.vocab) && !aprendidaDe(aprendidas, h.pregunta) && (
                                                 <button title="La próxima vez, esta frase responde así sin preguntar" onClick={() => recordar(h.pregunta, r.ficha, { entendi: r.entendi })}>Recordar esta frase</button>
@@ -733,20 +606,66 @@ const PreguntarPanel = ({ models = [], onClose = null }) => {
     );
 };
 
-/** Una respuesta de Claude: su texto, quién respondió y cuánto costó, y las fichas que usó (cada una se puede copiar y
- *  repetir sin Claude). Si Claude se negó o se cortó, se dice arriba, como un problema. */
-function RespuestaDeClaude({ r, aislar, verEnPlanilla, sinClaude }) {
+/** Lo que pasó en el visor, leído de él: «286 aislados en el visor». Si no se pudo, también se dice. */
+function EnElVisor({ hecho, leyenda = false }) {
+    if (!hecho?.length) return null;
+    return <div className="preguntar-hecho">{hecho.map((h, i) => (
+        <React.Fragment key={i}>
+            <p className={h.ok ? undefined : 'preguntar-hecho-no'}>{h.texto}</p>
+            {leyenda && h.leyenda?.map((g, j) => <p key={j}><span className="preguntar-muestra" style={{ background: g.hex }} aria-hidden="true" />{g.etiqueta}: {g.n.toLocaleString('es-PE')}</p>)}
+        </React.Fragment>
+    ))}</div>;
+}
+
+/** La tabla de una respuesta; con colores, es la leyenda de lo pintado. Clic en una fila: la aísla. */
+function TablaDeRespuesta({ tabla, copiar, aislar }) {
+    const numericas = tabla.columnas.map((_, j) => tabla.filas.length > 0 && tabla.filas.every(f => f.celdas[j] === '—' || NUMERICA.test(String(f.celdas[j]))));
+    const celda = (c, j, i = -1) => <td key={j} className={numericas[j] ? 'preguntar-num' : undefined}>
+        {j === 0 && i >= 0 && tabla.colores?.[i] && <span className="preguntar-muestra" style={{ background: tabla.colores[i] }} aria-hidden="true" />}{c}</td>;
+    return (
+        <div className="preguntar-tabla-caja">
+            <div className="preguntar-tabla-barra">
+                <span>{tabla.filas.length.toLocaleString('es-PE')} {tabla.filas.length === 1 ? 'fila' : 'filas'}</span>
+                <button onClick={() => copiar(tabla)} title="Copiar la tabla (para Excel)" aria-label="Copiar la tabla"><IconoCopiar /></button>
+            </div>
+            <table className="preguntar-tabla">
+                <thead><tr>{tabla.columnas.map((c, i) => <th key={i} className={numericas[i] ? 'preguntar-num' : undefined}>{c}</th>)}</tr></thead>
+                <tbody>{tabla.filas.slice(0, MAX_FILAS_TABLA).map((f, i) => (
+                    <tr key={i} title="Aislar estos elementos" onClick={() => f.claves?.length && aislar(f.claves)}>
+                        {f.celdas.map((c, j) => celda(c, j, i))}
+                    </tr>
+                ))}</tbody>
+                {tabla.total && <tfoot><tr>{tabla.total.map((c, j) => celda(c, j))}</tr></tfoot>}
+            </table>
+            {tabla.filas.length > MAX_FILAS_TABLA && <div className="preguntar-tenue preguntar-tabla-pie">Se muestran {MAX_FILAS_TABLA} de {tabla.filas.length} filas; copiar las lleva todas.</div>}
+        </div>
+    );
+}
+
+/** Una respuesta de Claude: su texto (con lo que no tiene respaldo, marcado), lo que pasó en el visor, quién respondió y
+ *  cuánto costó, y las fichas que usó. Si Claude se negó o se cortó, se dice arriba, como un problema. `guardar`: el
+ *  administrador la aprueba y la próxima vez la responde el visor con esas fichas, sin Claude. */
+function RespuestaDeClaude({ r, aislar, verEnPlanilla, sinClaude, guardar, aprendida }) {
     const problema = r.estado !== 'respondida';
     const fichas = r.pasos.filter(p => p.herramienta === 'consultar_modelo');
+    const marcas = r.marcas || [];
     return (
         <div className={`preguntar-respuesta preguntar-claude${problema ? ' preguntar-duda' : ''}`}>
             {problema
                 ? <div className="preguntar-problema preguntar-claude-texto">{r.texto}</div>
-                : <div className="preguntar-cifra preguntar-claude-texto">{r.texto}</div>}
+                : <div className="preguntar-cifra preguntar-claude-texto">{textoConMarcas(r.texto, marcas).map((t, i) => (t.marca
+                    ? <span key={i} className="preguntar-sin-respaldo" title={t.marca.motivo}>{t.texto}<small> sin respaldo</small></span> : <React.Fragment key={i}>{t.texto}</React.Fragment>))}</div>}
+            {marcas.length > 0 && <div className="preguntar-motivos">
+                <p>Sin respaldo en las consultas. No lo uses sin comprobarlo:</p>
+                <ul>{[...new Set(marcas.map(m => m.motivo))].map(m => <li key={m}>{m}</li>)}</ul>
+            </div>}
+            <EnElVisor hecho={r.hecho} leyenda />
             <p className="preguntar-tenue">{etiquetaDeClaude(r)}</p>
             <div className="preguntar-acciones">
-                {r.visible?.claves?.length > 0 && <button onClick={() => aislar(r.visible.claves)}>Aislar</button>}
-                {r.visible?.claves?.length > 0 && <button onClick={() => verEnPlanilla(r.visible.claves)}>Ver en la Planilla</button>}
+                {r.elementos?.length > 0 && <button onClick={() => aislar(r.elementos)}>Aislar</button>}
+                {r.elementos?.length > 0 && <button onClick={() => verEnPlanilla(r.elementos)}>Ver en la Planilla</button>}
+                {guardar && !aprendida && <button title="Si la respuesta es buena: la próxima vez, esta frase la responde el visor con estas consultas, sin Claude. La cifra se calcula de nuevo." onClick={guardar}>Guardar para la próxima</button>}
+                {aprendida && <span className="preguntar-tenue">Guardada: la próxima vez, sin Claude</span>}
                 <button title="Lo que entiende la gramática, sin gastar" onClick={sinClaude}>Responder sin Claude</button>
             </div>
             {r.pasos.length > 0 && (
@@ -758,11 +677,11 @@ function RespuestaDeClaude({ r, aislar, verEnPlanilla, sinClaude }) {
                             <span>Vuelta {p.vuelta} · {p.herramienta === 'buscar_columnas' ? `buscar columnas «${p.entrada?.texto ?? ''}»: ${p.resumen ?? p.error}` : 'consulta (fichas)'}</span>
                             {p.herramienta === 'consultar_modelo' && <button onClick={() => navigator.clipboard?.writeText(JSON.stringify(p.entrada?.pasos, null, 2))} title="Copiar las fichas" aria-label="Copiar las fichas"><IconoCopiar /></button>}
                             {p.error && p.herramienta === 'consultar_modelo' && <pre>{p.error}</pre>}
-                            {(p.pasos || []).map(x => <pre key={x.nombre}>{`[${x.nombre}] ${x.ok ? x.cifra : `sin cifra: ${(x.motivos || []).join(' ')}`}`}</pre>)}
+                            {(p.pasos || []).map(x => <pre key={x.nombre}>{`[${x.nombre}] ${x.ok ? (x.calculo ? x.entendi : x.cifra) : `sin cifra: ${(x.motivos || []).join(' ')}`}`}</pre>)}
                             {p.herramienta === 'consultar_modelo' && <pre>{JSON.stringify(p.entrada?.pasos, null, 1)}</pre>}
                         </div>
                     ))}
-                    <div>Tokens: {r.tokens.entrada ?? 0} de entrada, {r.tokens.cache_leida ?? 0} de caché leída, {r.tokens.cache_escrita ?? 0} de caché escrita, {r.tokens.salida ?? 0} de salida · {r.vueltas} {r.vueltas === 1 ? 'llamada' : 'llamadas'} · total {tiempo(r.msTotal)}.</div>
+                    <div>Tokens: {r.tokens.entrada ?? 0} de entrada, {r.tokens.cache_leida ?? 0} de caché leída, {r.tokens.cache_escrita ?? 0} de caché escrita, {r.tokens.salida ?? 0} de salida{r.corregida ? ' · Claude corrigió su respuesta tras la comprobación' : ''} · {r.vueltas} {r.vueltas === 1 ? 'llamada' : 'llamadas'} · total {tiempo(r.msTotal)}.</div>
                 </details>
             )}
         </div>
@@ -783,6 +702,15 @@ body.preguntar-abierto .viewcubeWrapper { right: 359px !important; }
 .preguntar-nueva { background: none; border: none; color: #72706b; font-size: 20px; line-height: 1; cursor: pointer; padding: 0 4px; }
 .preguntar-nueva:hover { color: #141413; }
 .preguntar-lista { flex: 1; overflow-y: auto; padding: 0 16px 12px; }
+.preguntar-hecho { margin: 6px 0; padding-left: 8px; border-left: 2px solid #507294; color: #30302e; font-size: 12px; line-height: 1.45; }
+.preguntar-hecho p { margin: 0; }
+.preguntar-hecho-no { color: #8a4b2a; }
+.preguntar-sin-respaldo { background: #f6e9dd; border-bottom: 1px solid #b8683c; }
+.preguntar-sin-respaldo small { font-size: 12px; font-weight: 400; color: #8a4b2a; }
+.preguntar-motivos { margin: 6px 0; padding: 6px 8px; border: 1px solid #e6cdb8; border-radius: 4px; color: #8a4b2a; font-size: 12px; line-height: 1.45; }
+.preguntar-motivos p { margin: 0 0 2px; }
+.preguntar-motivos ul { margin: 0; padding-left: 16px; }
+.preguntar-resultado { margin-bottom: 10px; }
 .preguntar-pestanas { display: flex; gap: 16px; padding: 0 16px; margin-bottom: 12px; border-bottom: 1px solid #e8e6dc; }
 .preguntar-pestanas button { background: none; border: none; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 6px 0; color: #72706b; font-size: 13px; cursor: pointer; }
 .preguntar-pestanas button:hover { color: #141413; }

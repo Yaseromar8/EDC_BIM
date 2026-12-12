@@ -1,0 +1,106 @@
+# 93 · Preguntar: ojos, manos, comprobación y aprender
+
+11-dic-2026. Parte de las 17 pruebas del dueño en producción (CS_SECHURA, `802787b9`). Plan aprobado por el
+dueño el 11-dic («si, hazlo»). **Bloques 0–4 construidos en local, sin publicar; falta probarlos con el modelo real (§ final).**
+Mientras se construye no se llama a la API: gramática y respuestas simuladas de Claude.
+
+**Migración: no hace falta.** Lo que ve Claude va en `preguntar_claude.contexto` (JSONB, migración 56). Las frases con varias
+fichas van en las aprendidas (JSONB, migración 55): se guarda la lista `pasos` junto a la `ficha` que ya se valida.
+
+**Sí cambia el backend** (bloques 1, 2 y 3). Los campos nuevos serán opcionales y las dos herramientas conservan su nombre,
+así el visor publicado sigue funcionando con el backend nuevo. Orden de publicación: backend, luego visor.
+
+## Qué se toca y cuánto demora
+
+Horas de trabajo estimadas, con sus pruebas. Rutas: `lib` = `frontend-react/src/lib/preguntar`.
+
+| # | Bloque | Archivos | Horas |
+|---|---|---|---|
+| 0 | Banco de las 17 | nuevos `pruebas/preguntar.diecisiete.prueba.mjs` y `.datos.json`; `package.json`; `.github/workflows/ci.yml` | 3 |
+| 1 | Ojos y memoria | nuevo `lib/pantalla.js`; `lib/{entender,sinonimos,ficha,responder,herramienta,conClaude}.js`; `PreguntarPanel.jsx`; `backend/preguntar_claude.py` | 5 |
+| 2 | Manos | nuevo `lib/manos.js`; `lib/{ficha,entender,sinonimos,herramienta,conClaude}.js`; `PreguntarPanel.jsx`; reglas en `preguntar_claude.py` | 8 |
+| 3 | Comprobación | nuevos `lib/comprobar.js` y `lib/calcular.js`; `lib/{entender,responder,herramienta,conClaude}.js`; `PreguntarPanel.jsx`; reglas en `preguntar_claude.py` | 5 |
+| 4 | Aprender | `lib/almacenDelFrente.js`; `PreguntarPanel.jsx`; `PreguntarReferencias.jsx`; `backend/preguntar_del_frente.py` (valida `pasos`) | 3 |
+|   | Prueba en el visor local con el modelo real | — | 3 |
+
+Total: unas 27 horas. Orden: 0, 3 (solo «Preguntar solo lee»), 1, 2, resto del 3, 4.
+
+## Cómo queda cada bloque
+
+**0 · Banco.** Dos partes, porque las cifras del dueño son de 284.089 elementos reales y esos datos no van al repositorio:
+- en cada cambio (también en GitHub): las 17 frases con el frente de prueba y respuestas simuladas de Claude;
+- en esta máquina: las mismas 17 con sus cifras reales, sobre una copia del inventario guardada fuera de git. Se lee una vez
+  con la sesión del dueño, solo lectura.
+
+Hoy GitHub solo construye el visor: ningún banco de Preguntar corre ahí.
+
+**1 · Ojos y memoria.** El panel lleva la cuenta de lo aislado, oculto y pintado con su ficha y cantidad, y lo contrasta con
+el visor (si el usuario lo cambió a mano, lo dice). A Claude le llegan eso, la selección con sus propiedades y las 3 últimas
+preguntas con cifra y ficha. Va junto a la pregunta, no en la parte fija, para conservar la caché.
+«Estos», «ellas», «lo seleccionado», «lo aislado» y «este mismo tipo» pasan a ser filtros de la ficha.
+
+**2 · Manos.** `seleccionar`, `acercar`, `corte` por nivel, `pintar` con varios grupos y leyenda, `vistaAnterior`. Una
+respuesta lleva una lista de acciones en orden; hoy solo se aplica la última. Se lee el estado del visor después de cada una
+y el panel dice lo que de verdad pasó.
+- Corte: plano horizontal a 1,20 m sobre el piso del nivel, visto desde arriba, en su propio juego de planos. Los 2 cortes
+  que ya trae el visor no se tocan.
+- La altura del nivel sale de los datos de niveles del modelo; si un modelo no los trae, de la geometría, y se avisa.
+  **Es lo más incierto del plan**: hay que medirlo en los 61 modelos.
+
+**3 · Comprobación.**
+- Cada cifra del texto tiene que estar en un resultado, en una calculadora o en la pregunta. Cada «no hay», «ningún» o
+  «todos» necesita una ficha que lo pruebe con el mismo alcance. Lo que no cuadra se devuelve a Claude una vez, dentro de los
+  topes; si sigue sin cuadrar, se marca «sin respaldo».
+- Calculadora: un paso más de `consultar_modelo` (diferencia, porcentaje, razón, suma) sobre pasos con nombre.
+- «Nivel mal escrito»: reproducido en el frente de prueba. Con todo el frente salen 3 grupos; pidiéndolo disciplina por
+  disciplina sale «ninguno» en las tres, porque solo compara los nombres dentro del filtro. Es la causa probable del error de
+  Claude. Se arregla comparando siempre contra todos los niveles del frente.
+- Borrar, eliminar, modificar, mover: «Preguntar solo lee», sin cifra y sin Claude. «Borra los colores» sigue funcionando.
+
+**4 · Aprender.** Botón «Guardar para la próxima» en la respuesta de Claude, solo para el administrador. La próxima vez el
+visor ejecuta las fichas y muestra sus cifras y tablas, sin la redacción de Claude. Vale para la misma frase (sin mirar
+mayúsculas, tildes ni signos), no para otras parecidas. No se guarda una respuesta con algo «sin respaldo».
+
+## Al terminar
+Repetir las 17 con Claude, con OK del dueño y el costo dicho antes. Las de hoy costaron 0,57 US$; con más contexto, calculo
+entre 0,60 y 0,90 US$. Se afina antes de pedir el OK.
+
+Después, no ahora: formato del panel, mismo formato de números, los 13 s de la ficha de lo seleccionado.
+
+# Lo construido (11-dic-2026, en local, sin publicar)
+
+| Qué pidió | Cómo quedó |
+|---|---|
+| Ojos y memoria | `lib/pantalla.js`. Se lee del visor en cada pregunta: aislado, oculto, pintado (con su color y su ficha), corte y selección con propiedades. Si alguien lo aisló a mano, lo dice. Claude recibe eso y las 3 últimas preguntas con su cifra y sus fichas |
+| «Estos», «ellas», «lo seleccionado», «este mismo tipo/nivel» | Filtros de la ficha: `@estos`, `@anterior`, `@seleccion`, `@aislado`, `@oculto`, `@pintado:rojo`, y `mismo` (tipo, nivel…) |
+| Manos | `lib/manos.js`: seleccionar, acercar, corte por nivel, varios colores con leyenda, volver a la vista anterior. Varias acciones por respuesta, en orden. Lo que se dice («286 seleccionados en el visor») se lee del visor después de hacerlo |
+| Comprobación | `lib/comprobar.js`: cada cifra y cada «no hay», «ningún», «todos» contra los resultados. Lo que no cuadra vuelve a Claude UNA vez (acción `corregir`, mismos topes); si sigue igual, «sin respaldo» en el texto y el motivo debajo |
+| Calculadora | `lib/calcular.js`: diferencia, porcentaje, razón y suma sobre pasos con nombre o una celda de su tabla. Nunca sobre números sueltos. Se ve en «Cómo lo calculé» |
+| «Preguntar solo lee» | Borrar, eliminar, mover, modificar…: sin cifra, sin Claude y sin tocar el visor. «Borra los colores» sigue siendo de la vista |
+| Niveles mal escritos | Se compara siempre con todos los niveles del frente, aunque se pregunte por una disciplina |
+| Aprender | Botón «Guardar para la próxima» en la respuesta de Claude (solo el administrador; no sale si algo quedó sin respaldo). Se guardan las fichas que sostienen la respuesta; el servidor rechaza una cifra o una lista de elementos |
+
+**Cambio de significado:** «elementos repetidos» a secas es ahora «en dos modelos», como ya lo era en «sin repetidos». Para
+los repetidos dentro del mismo modelo: «duplicados». La respuesta lo dice.
+
+**Límites:**
+- Seleccionar: hasta 20.000 elementos; con más pide aislar o pintar.
+- Corte: la altura sale de la geometría (la cota que más se repite entre bases de muros y columnas y caras de arriba de
+  losas) y se dice en qué porcentaje coincide.
+- Una frase aprendida vale para la misma frase, no para otras parecidas, y sale sin la redacción de Claude.
+
+## Pruebas (sin una sola llamada pagada)
+
+`npm run bancos:preguntar` corre los 12 bancos, y GitHub lo hará en cada cambio (unos 3 min más): **12/12**. Nuevos:
+- `preguntar.diecisiete`: las 17 del dueño, 45/45 con el frente de prueba. Con la copia del inventario, además, sus cifras
+  reales (`PREGUNTAR_INVENTARIO`, por defecto `D:/preguntar-banco/CS_SECHURA.json.gz`, fuera de git).
+- `preguntar.manos`: 57/57, leyendo el estado del visor después de cada orden.
+- `preguntar.comprobar`: 53/53, calculadora, comprobación, corrección y aprender.
+- `probar-preguntar.html`: el panel real con un visor de mentira y Claude simulado, recorrido entero en el navegador.
+
+pytest de Preguntar: 100/100.
+
+## Falta
+1. La copia del inventario y la prueba en el visor con CS_SECHURA: hace falta que el dueño entre con su cuenta.
+2. Su OK para publicar (backend primero, luego visor).
+3. Repetir las 17 con Claude, con el costo dicho antes.

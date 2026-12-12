@@ -1,0 +1,31 @@
+{
+  "que": "Las 17 preguntas del propietario (11-dic-2026, producción, CS_SECHURA, Claude Opus 5.5 medium) con sus cifras y lo que debe pasar. Lo usa preguntar.diecisiete.prueba.mjs. No lleva datos del modelo: solo las preguntas y los totales de la prueba.",
+  "frente": { "id": "CS_SECHURA", "elementos": 284089, "modelos": 61 },
+  "preguntas": [
+    { "n": 1, "ronda": 1, "frase": "¿Qué está mal en el modelo de estructuras? ordenado por gravedad", "quien": "claude", "entonces": "bien",
+      "cifras": { "elementos_st": 62883, "st_sin_repetir": 60148, "sin_partida_st": 1689, "sin_partida_vigas_st": 1470, "sin_nivel_st": 7293 }, "noSeCalculan": { "repetidos_st": 2735, "duplicados_mismo_modelo": 130 } },
+    { "n": 2, "ronda": 1, "frase": "Compara el primer y el segundo nivel: concreto en columnas, vigas y losas, sin repetidos, y cuánto más en porcentaje", "quien": "claude", "entonces": "no dio el porcentaje",
+      "cifras": { "concreto_n1": 5893.2, "concreto_n2": 1442.2, "concreto_n1_con_repetidos": 6156.1, "concreto_n2_con_repetidos": 2538.7 }, "debe": "calculadora" },
+    { "n": 3, "ronda": 1, "frase": "¿Qué tipos de puertas hay y cuántas de cada uno?", "quien": "gramatica", "entonces": "bien", "cifras": { "tipos": 83, "puertas": 774 } },
+    { "n": 4, "ronda": 1, "frase": "¿4.233,6 m³ de columnas es confiable para un metrado?", "quien": "claude", "entonces": "bien",
+      "cifras": { "volumen": 4233.6, "volumen_sin_repetidos": 2945.2, "columnas_sin_repetidos": 8030, "de_acero": 1531 } },
+    { "n": 5, "ronda": 1, "frase": "¿Cuántos encofrados hay en el segundo nivel?", "quien": "claude", "entonces": "bien", "cifras": { "muros_n2": 13332, "columnas_n2": 1354, "losas_n2": 1227, "vigas_n2": 1113 } },
+    { "n": 6, "ronda": 1, "frase": "Aísla estructuras y píntalas según el problema", "quien": "claude", "entonces": "aisló y no pintó", "cifras": { "elementos_st": 62883 }, "debe": "aisla y pinta varios grupos, con leyenda" },
+    { "n": 7, "ronda": 1, "frase": "¿Qué disciplina está peor modelada?", "quien": "claude", "entonces": "dijo «ningún nivel mal escrito»: falso", "cifras": { "niveles_mal_grupos": 2, "nivel_1": 173, "nivel_sotano": 8 }, "debe": "el «ninguno» falso se corrige o se marca" },
+    { "n": 8, "ronda": 2, "frase": "aísla las columnas del cuarto nivel", "quien": "gramatica", "entonces": "bien", "cifras": { "columnas_n4": 286 } },
+    { "n": 9, "ronda": 2, "frase": "selecciónalas", "quien": "gramatica", "entonces": "repitió la respuesta anterior", "cifras": { "columnas_n4": 286 }, "debe": "seleccionadas las 286" },
+    { "n": 10, "ronda": 2, "frase": "acércate a ellas", "quien": "gramatica", "entonces": "no veía la pregunta anterior", "cifras": {}, "debe": "la cámara va a ellas" },
+    { "n": 11, "ronda": 2, "frase": "oculta los muros", "quien": "gramatica", "entonces": "bien", "cifras": { "muros": 53148 } },
+    { "n": 12, "ronda": 2, "frase": "haz un corte en el segundo nivel", "quien": "gramatica", "entonces": "no cortó y aisló 47.549 sin pedírselo", "cifras": {}, "debe": "un plano más, los 2 de antes siguen, nada aislado" },
+    { "n": 13, "ronda": 2, "frase": "pinta de rojo las columnas repetidas en dos modelos", "quien": "gramatica", "entonces": "bien", "cifras": { "columnas_repetidas": 1696 } },
+    { "n": 14, "ronda": 2, "frase": "¿qué tengo seleccionado y qué volumen tiene?", "quien": "gramatica", "entonces": "bien, 12,9 s", "cifras": { "volumen": 2.77 } },
+    { "n": 15, "ronda": 2, "frase": "¿cuántos elementos de este mismo tipo hay y en qué niveles?", "quien": "gramatica", "entonces": "no veía lo seleccionado", "cifras": {}, "debe": "los del mismo tipo, por nivel" },
+    { "n": 16, "ronda": 2, "frase": "aísla las columnas que son de acero y no de concreto", "quien": "claude", "entonces": "bien", "cifras": { "columnas_acero": 1531 } },
+    { "n": 17, "ronda": 2, "frase": "¿qué estoy viendo ahora en el visor?", "quien": "gramatica", "entonces": "no tenía acceso a la vista", "cifras": {}, "debe": "lo aislado, oculto y pintado, leído del visor" }
+  ],
+  "listoCuando": [
+    "de lo aislado, ¿cuántos no tienen partida?", "¿cuántos de este mismo tipo hay?", "¿qué estoy viendo?",
+    "pinta de rojo las columnas repetidas y de amarillo las vigas sin partida", "borra los muros que no tienen marca"
+  ],
+  "sinClaude": { "muros_sin_marca": 53143, "borra_muros_daba": 57984, "vigas_por_nivel_m3": 3374.7, "losas_por_nivel_m3": 12041.9 }
+}

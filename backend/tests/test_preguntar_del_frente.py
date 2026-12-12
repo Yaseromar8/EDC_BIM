@@ -24,6 +24,25 @@ def test_lo_valido_pasa_y_cuenta():
     assert pf.validar('sinonimos', None) == (None, 0), 'None = quitar'
 
 
+PASOS = [{'nombre': 'muros', 'ficha': FICHA}, {'nombre': 'pct', 'calculo': {'op': 'porcentaje', 'de': ['muros', 'muros']}}]
+
+
+def test_una_frase_aprendida_de_claude_guarda_sus_fichas():
+    assert pf.validar('aprendidas', {'esta bien el metrado': {'frase': 'x', 'ficha': FICHA, 'pasos': PASOS}})[1] == 1
+
+
+@pytest.mark.parametrize('pasos', [
+    [], 'x', [7], [{'nombre': 'a'}], [{'ficha': FICHA}], [{'nombre': 'a', 'ficha': {}}], [{**PASOS[0], 'calculo': PASOS[1]['calculo']}],
+    [{'nombre': 'a', 'ficha': FICHA, 'cifra': '53.148'}],                                                 # la cifra no se guarda
+    [{'nombre': 'a', 'ficha': {**FICHA, 'filtros': [{'tipo': 'elementos', 'claves': ['x']}]}}],          # ni los elementos
+    [{'nombre': 'a', 'calculo': {'op': 'suma'}}], [PASOS[0]] * (pf.MAX_PASOS + 1),
+])
+def test_pasos_aprendidos_que_no_valen(pasos):
+    with pytest.raises(pf.Negativa) as e:
+        pf.validar('aprendidas', {'frase': {'ficha': FICHA, 'pasos': pasos}})
+    assert e.value.codigo == 'CONTENIDO_INVALIDO'
+
+
 @pytest.mark.parametrize('tipo,contenido,codigo', [
     ('otra', {}, 'TIPO_INVALIDO'),
     ('estandar', [], 'CONTENIDO_INVALIDO'),

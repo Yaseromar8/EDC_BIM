@@ -71,11 +71,24 @@ export const ORDENES = [
         'quitar filtros', 'quita filtros', 'limpia los filtros', 'limpiar filtros', 'reinicia', 'reset', 'restablece', 'show all'] },
     { accion: 'seleccionado', frases: ['que tengo seleccionado', 'tengo seleccionado', 'lo seleccionado', 'seleccion actual', 'la seleccion',
         'seleccionado', 'seleccionados', 'seleccionada', 'seleccionadas', 'selected'] },
+    // LAS MANOS (11-dic-2026, docs/visor/93). Las de frase hecha van aquí; «selecciona» y «acércate», con los demás verbos.
+    { accion: 'vistaAnterior', frases: ['vuelve a la vista anterior', 'volver a la vista anterior', 'regresa a la vista anterior', 'regresar a la vista anterior',
+        'vuelve a la vista de antes', 'vista anterior', 'vuelve a como estaba', 'como estaba antes', 'como estaba', 'vuelve atras', 'volver atras', 'vuelve a lo de antes',
+        'vuelve a lo anterior', 'deshaz eso', 'deshaz', 'deshacer', 'regresa'] },
+    { accion: 'quitarCorte', frases: ['quita el corte', 'quitar el corte', 'quita los cortes', 'quitar los cortes', 'quita corte', 'sin corte', 'sin el corte',
+        'borra el corte', 'elimina el corte', 'quita la seccion', 'quitar la seccion'] },
+    { accion: 'corte', frases: ['haz un corte', 'hazme un corte', 'haz corte', 'hacer un corte', 'dame un corte', 'quiero un corte', 'pon un corte', 'ponme un corte',
+        'haz una seccion', 'hazme una seccion', 'corta el modelo', 'corta en', 'corta por', 'corta el', 'corta al', 'corte en', 'corte por', 'corte del', 'corte al', 'secciona'] },
+    { accion: 'queVeo', frases: ['que estoy viendo', 'que estoy mirando', 'que estamos viendo', 'que se esta viendo', 'que se ve', 'que veo', 'que hay en pantalla',
+        'que tengo en pantalla', 'que esta aislado', 'que tengo aislado', 'que esta oculto', 'que tengo oculto', 'que esta pintado', 'que tengo pintado',
+        'que significan los colores', 'que muestra el visor', 'que muestra la pantalla', 'estado de la vista', 'describe la vista', 'describe lo que veo'] },
     { accion: 'planta', frases: ['vista en planta', 'en planta', 'vista de planta', 'vista superior', 'desde arriba', 'top view'] },
     { accion: 'colorear', frases: ['colorea', 'colorear', 'pinta', 'pintar', 'colorealo', 'pintalo', 'colores'] },
     { accion: 'sumar', frases: ['suma', 'sumar', 'sumame', 'metrado', 'metrar', 'cuanto mide', 'cuanto miden', 'total de'] },
     { accion: 'revisar', frases: ['revisa', 'revisar', 'audita', 'auditar', 'verifica', 'verificar', 'busca', 'buscar', 'encuentra'] },
     { accion: 'contar', frases: ['cuantos', 'cuantas', 'cuanto', 'cuanta', 'cuenta', 'contar', 'cuentame', 'count', 'how many'] },
+    { accion: 'seleccionar', frases: ['selecciona', 'seleccionar', 'seleccioname', 'select'] },
+    { accion: 'acercar', frases: ['acercate', 'acercame', 'acercar', 'acerca', 'haz zoom', 'zoom', 'enfoca', 'enfocar', 'encuadra', 'encuadrar', 'llevame'] },
     { accion: 'ocultar', frases: ['oculta', 'ocultar', 'esconde', 'esconder', 'hide'] },
     { accion: 'aislar', frases: ['aisla', 'aislar', 'aislame', 'muestra solo', 'muestrame solo', 'ver solo', 'muestra', 'muestrame',
         'mostrar', 'ensena', 'ensename', 'ver', 'isolate', 'show', 'solo'] },
@@ -112,15 +125,17 @@ export const REVISIONES = [
     ['nivelesMal', ['niveles mal escritos', 'nivel mal escrito', 'niveles mal', 'niveles repetidos', 'niveles duplicados',
         'nombres de nivel', 'niveles con nombre repetido', 'niveles iguales', 'mal escritos', 'mal escrito']],
     ['sinNivel', ['sin nivel', 'no tienen nivel', 'no tiene nivel', 'sin level', 'nivel vacio']],
-    ['sinPartida', ['sin codigo de partida', 'sin partida', 'sin partidas', 'sin codigo', 'partida vacia', 'codigo de partida vacio',
+    ['sinPartida', ['no tienen codigo de partida', 'no tiene codigo de partida', 'no tienen partida', 'no tiene partida', 'sin codigo de partida', 'sin partida', 'sin partidas', 'sin codigo', 'partida vacia', 'codigo de partida vacio',
         'codigo vacio']],
     // El mismo elemento de Revit (mismo UniqueId) en dos o más modelos del frente (11-dic-2026). Antes que «duplicados»,
     // que es otra cosa: mismo modelo, misma caja.
     ['repetidosEntreModelos', ['repetidos entre modelos', 'repetidas entre modelos', 'duplicados entre modelos', 'duplicadas entre modelos',
         'repetidos entre los modelos', 'duplicados entre los modelos', 'repetidos en dos modelos', 'repetidos en varios modelos',
-        'repetidos en otro modelo', 'repetidos en otros modelos', 'en mas de un modelo', 'estan en dos modelos', 'estan dos veces']],
-    ['duplicados', ['elementos duplicados', 'elementos repetidos', 'duplicados', 'duplicadas', 'duplicado', 'repetidos', 'repetidas',
-        'superpuestos', 'superpuestas']],
+        'repetidas en dos modelos', 'repetidas en varios modelos',
+        'repetidos en otro modelo', 'repetidos en otros modelos', 'en mas de un modelo', 'estan en dos modelos', 'estan dos veces',
+        // «repetidos» a secas, como en «sin repetidos»: el mismo elemento en dos modelos (11-dic-2026; antes, «duplicados»).
+        'elementos repetidos', 'repetidos', 'repetidas']],
+    ['duplicados', ['elementos duplicados', 'duplicados', 'duplicadas', 'duplicado', 'superpuestos', 'superpuestas']],
 ];
 // «sin repetidos»: contar y sumar quitando las copias de un elemento que está en dos modelos (11-dic-2026). Se busca
 // exacta y antes que las revisiones: si no, «repetidos» se leía como la revisión de duplicados.
@@ -214,12 +229,52 @@ export const CATALOGO = ['parametros', 'parametro', 'propiedades', 'propiedad', 
 // SEGUIR la pregunta anterior. «¿y en el segundo nivel?», «aíslalas», «solo los de arquitectura».
 // Un verbo con pronombre pegado («aíslalas», «píntalos», «cuéntalas») actúa sobre lo de antes.
 export const VERBOS_CON_PRONOMBRE = {
-    aisla: 'aislar', aislar: 'aislar', muestra: 'aislar', mostrar: 'aislar', ensena: 'aislar', selecciona: 'aislar',
+    aisla: 'aislar', aislar: 'aislar', muestra: 'aislar', mostrar: 'aislar', ensena: 'aislar', selecciona: 'seleccionar', seleccionar: 'seleccionar',
+    acerca: 'acercar', acercar: 'acercar', enfoca: 'acercar', enfocar: 'acercar', encuadra: 'acercar', encuadrar: 'acercar',
     oculta: 'ocultar', ocultar: 'ocultar', esconde: 'ocultar', esconder: 'ocultar',
     pinta: 'colorear', pintar: 'colorear', colorea: 'colorear', colorear: 'colorear',
     cuenta: 'contar', contar: 'contar', suma: 'sumar', sumar: 'sumar',
 };
 export const DEMOSTRATIVOS = ['esos', 'esas', 'estos', 'estas', 'ellos', 'ellas', 'mismos', 'mismas', 'anteriores', 'anterior'];
+
+// LO QUE HAY EN PANTALLA (11-dic-2026, docs/visor/93). «de lo aislado», «lo seleccionado», «lo pintado»: un filtro con los
+// elementos que tiene el visor en ese momento. Exactas. Para «lo seleccionado» ver también la orden `seleccionado`.
+export const REFERENCIAS = [
+    ['@aislado', ['lo que esta aislado', 'lo que tengo aislado', 'los que estan aislados', 'las que estan aisladas', 'lo aislado', 'los aislados', 'las aisladas',
+        'aislado', 'aislados', 'aislada', 'aisladas']],
+    ['@oculto', ['lo que esta oculto', 'los que estan ocultos', 'las que estan ocultas', 'lo oculto', 'los ocultos', 'las ocultas', 'oculto', 'ocultos', 'ocultas']],
+    ['@pintado', ['lo que esta pintado', 'los que estan pintados', 'las que estan pintadas', 'lo pintado', 'los pintados', 'las pintadas', 'pintado', 'pintados', 'pintadas']],
+    ['@vista', ['lo que estoy viendo', 'lo que se ve', 'lo que veo', 'lo que hay en pantalla', 'lo visible', 'los visibles', 'las visibles']],
+    ['@seleccion', ['lo que tengo seleccionado', 'lo que esta seleccionado', 'los que estan seleccionados', 'las que estan seleccionadas', 'lo seleccionado',
+        'el seleccionado', 'la seleccionada', 'los seleccionados', 'las seleccionadas', 'el elemento seleccionado', 'la seleccion', 'mi seleccion',
+        'seleccionado', 'seleccionados', 'seleccionada', 'seleccionadas']],
+];
+export const NOMBRE_DE_REFERENCIA = { '@aislado': 'lo aislado', '@oculto': 'lo oculto', '@pintado': 'lo pintado', '@vista': 'lo que se ve', '@seleccion': 'lo seleccionado',
+    '@anterior': 'la respuesta anterior', '@estos': 'estos', '@esos': 'esos' };
+// «estos» señala algo a la vista (primero lo seleccionado); «ellas», «esos», lo que se acaba de decir (primero la
+// respuesta anterior). Como pronombre («de estos», «a ellas»), no delante de un nombre («estas columnas»).
+export const PRONOMBRES = { '@estos': ['estos', 'estas', 'esto', 'este'], '@esos': ['ellos', 'ellas', 'esos', 'esas', 'eso'] };
+// Preguntas por lo seleccionado: la orden `seleccionado` (la ficha del elemento), no un filtro.
+export const PREGUNTA_POR_SELECCION = ['que tengo seleccionado', 'que esta seleccionado', 'que hay seleccionado', 'que he seleccionado', 'que seleccione',
+    'tengo seleccionado', 'seleccion actual', 'selected'];
+// «de este mismo tipo», «del mismo nivel», «iguales a este».
+export const MISMO = ['mismo', 'misma', 'mismos', 'mismas'];
+export const IGUAL_A_ESTE = ['iguales a este', 'iguales a esta', 'igual a este', 'igual a esta', 'como este', 'como el seleccionado', 'iguales al seleccionado',
+    'igual al seleccionado', 'parecidos a este'];
+
+// PREGUNTAR SOLO LEE (11-dic-2026, docs/visor/93). Pedir que se cambie el modelo no se cuenta ni se corrige («borra» salía
+// «barras»): se dice que no. Formas de orden, exactas, con o sin pronombre («bórralos»); el infinitivo solo si se pide
+// («borrar los muros», «quiero mover…»), no en «los que debo corregir».
+export const ESCRITURA = {
+    ordenes: ['borra', 'borrame', 'elimina', 'eliminame', 'suprime', 'modifica', 'modificame', 'cambia', 'cambiame', 'mueve', 'mueveme', 'desplaza', 'traslada', 'corrige',
+        'corrigeme', 'renombra', 'edita', 'crea', 'creame', 'agrega', 'agregame', 'anade', 'inserta', 'asigna', 'asignale', 'rellena', 'actualiza', 'reemplaza', 'sustituye',
+        'duplicame', 'rota', 'demuele', 'delete', 'remove'],
+    infinitivos: ['borrar', 'eliminar', 'suprimir', 'modificar', 'cambiar', 'mover', 'desplazar', 'trasladar', 'corregir', 'renombrar', 'editar', 'crear', 'agregar',
+        'anadir', 'insertar', 'asignar', 'rellenar', 'actualizar', 'reemplazar', 'sustituir', 'rotar', 'demoler'],
+    antesDelInfinitivo: ['puedes', 'podrias', 'quiero', 'quisiera', 'necesito', 'favor', 'porfa', 'a', 'me', 'y'],
+    // Esto no es el modelo, es la vista: «borra los colores», «cambia el color», «mueve la cámara», «borra la selección».
+    deLaVista: ['color', 'colores', 'filtro', 'filtros', 'vista', 'camara', 'corte', 'cortes', 'seccion', 'seleccion', 'zoom', 'pantalla', 'planta'],
+};
 
 // COLORES para «píntalos de rojo». Hex de la paleta de Filtros cuando la tiene.
 export const COLORES = [
@@ -260,7 +315,7 @@ export const RELLENO = new Set([
     'estos', 'estas', 'ese', 'esa', 'esos', 'esas', 'para', 'dame', 'dime', 'decime', 'quiero', 'quisiera', 'saber', 'puedes',
     'podrias', 'porfa', 'favor', 'pls', 'please', 'todos', 'todas', 'todo', 'total', 'en total', 'the', 'of', 'in', 'all', 'pon',
     'poner', 'ponme', 'tambien', 'luego', 'despues', 'otra', 'vez', 'cual', 'cuales', 'como', 'actual', 'actuales', 'ahora',
-    'aqui', 'ahi', 'alli', 'modelo cargado', 'frente', 'proyecto', 'obra', 'hola', 'gracias', 'ok', 'vista',
+    'aqui', 'ahi', 'alli', 'visor', 'modelo cargado', 'frente', 'proyecto', 'obra', 'hola', 'gracias', 'ok', 'vista',
     // 10-dic: palabras que frenaban frases de uso diario («aislame aquellos elementos…», «un color distinto por piso»).
     'aquellos', 'aquellas', 'aquel', 'aquella', 'distinto', 'distinta', 'distintos', 'distintas', 'diferente', 'diferentes',
     'cierto', 'cierta', 'ciertos', 'ciertas', 'ellos', 'ellas', 'mismos', 'mismas', 'cuyo', 'cuya', 'cuyos', 'cuyas',

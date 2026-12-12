@@ -13,6 +13,10 @@
 //   catálogo    «qué parámetros tienen las columnas», «qué valores toma la marca»
 //   seguir      «¿y en el segundo nivel?», «aíslalas»: sobre la pregunta anterior (continuar)
 //   dos órdenes «aísla las columnas del piso 4 y píntalas de rojo»: la segunda sobre el resultado de la primera
+//   pantalla    «de lo aislado», «lo seleccionado», «estos», «ellas», «este mismo tipo»: los elementos que tiene el visor
+//               (o la respuesta anterior) en ese momento; quien pregunta los pone con resolverReferencias (pantalla.js)
+//   manos       seleccionar, acercar, corte por nivel, quitar el corte, volver a la vista anterior, «qué estoy viendo»
+//   escribir    «borra los muros», «mueve…»: Preguntar solo lee (pideEscribir). Sin cifra.
 //
 // NADA SOBRA: cada palabra se usa en una de esas piezas o está en la lista cerrada de RELLENO. Lo que quede (una
 // palabra, un número, un verbo) va a `dudas`, y con dudas NO se responde con cifra. Interferencias, geometría y
@@ -27,7 +31,8 @@ import {
     GRUPOS_DE_CATEGORIAS, GRUPOS_DE_DISCIPLINAS, ORDENES, CANTIDAD, MEDIDAS, PALABRAS_DE_AGRUPAR, GRUPOS_DE_AGRUPAR,
     REVISIONES, PALABRAS_DE_VACIO, NO_CALCULO, RELLENO, UNIDADES_DE_LONGITUD, GENERICAS_DE_DATO, COLUMNAS_COMUNES,
     ESTANDAR, NEGACIONES, PUENTE_DE_NEGACION, COMPARADORES, UNIDADES_DE_COMPARAR, ORDEN, PORCENTAJE, DONDE, CATALOGO,
-    VERBOS_CON_PRONOMBRE, DEMOSTRATIVOS, COLORES, SIN_REPETIDOS,
+    VERBOS_CON_PRONOMBRE, DEMOSTRATIVOS, COLORES, SIN_REPETIDOS, REFERENCIAS, NOMBRE_DE_REFERENCIA, PRONOMBRES, PREGUNTA_POR_SELECCION,
+    MISMO, IGUAL_A_ESTE, ESCRITURA,
 } from './sinonimos.js';
 import { numeroDe, partesDeNivel, indiceDeNiveles, resolverNivel } from './niveles.js';
 
@@ -35,7 +40,11 @@ const TRAMO = 5;   // palabras como mucho en un nombre (categoría, columna, niv
 const GENERICAS_DE_COLUMNA = new Set(['parametro', 'parametros', 'campo', 'campos', 'propiedad', 'propiedades', 'columna']);
 const NOMBRES_DE_MODELO = ['modelo', 'modelos', 'archivo', 'archivos', 'disciplina', 'disciplinas', 'especialidad', 'especialidades'];
 const RELLENO_COMPUESTO = ['por favor', 'en total', 'cada uno', 'cada una', 'de cada uno', 'de cada una', 'modelo cargado', 'otra vez'];
-const FRASES_HECHAS = ['quitarColores', 'mostrarTodo', 'seleccionado', 'planta'];
+const FRASES_HECHAS = ['quitarColores', 'mostrarTodo', 'seleccionado', 'vistaAnterior', 'quitarCorte', 'corte', 'queVeo', 'planta'];
+const EXACTAS = ['vistaAnterior', 'quitarCorte', 'corte', 'queVeo'];   // «corto» no es «corte»
+/** Acciones que se hacen solo en el visor: no cuentan nada y no siguen a la pregunta anterior. */
+export const SOLO_DEL_VISOR = ['vistaAnterior', 'quitarCorte', 'corte', 'queVeo', 'quitarColores', 'mostrarTodo', 'planta'];
+const MANOS_SOBRE_ELEMENTOS = ['aislar', 'seleccionar', 'acercar'];
 const ARTICULOS = ['el', 'la', 'los', 'las', 'su', 'sus'];
 // Contiene / con dato. «que tengan X en comentarios», «comentarios que digan X», «que tengan comentarios».
 const VERBOS_DE_TENER = ['tengan', 'tenga', 'tiene', 'tienen', 'lleven', 'lleve', 'lleva', 'llevan'];
@@ -72,6 +81,48 @@ export function enclitico(p) {
     if (!m || (!m[2] && !m[3])) return null;
     const accion = VERBOS_CON_PRONOMBRE[m[1]];
     return accion ? { accion, pronombre: !!m[3] } : null;
+}
+
+/**
+ * ¿Pide cambiar el modelo? El verbo escrito («borra», «muévelos»), o null. Se mira ANTES que nada: con la tolerancia a
+ * errores, «borra» pasaba por «barras» y contaba acero (prueba del dueño, 11-dic-2026). «Borra los colores», «mueve la
+ * cámara» son de la vista, no del modelo.
+ */
+export function pideEscribir(frase) {
+    const ps = palabras(frase);
+    if (ps.some(p => ESCRITURA.deLaVista.includes(p))) return null;
+    for (const [i, p] of ps.entries()) {
+        if (ESCRITURA.ordenes.includes(p)) return p;
+        const m = /^(.+?)(?:me|nos|les|le)?(?:lo|la|los|las)$/.exec(p);
+        if (m && (ESCRITURA.ordenes.includes(m[1]) || ESCRITURA.infinitivos.includes(m[1]))) return p;
+        if (ESCRITURA.infinitivos.includes(p) && (i === 0 || ESCRITURA.antesDelInfinitivo.includes(ps[i - 1]))) return p;
+    }
+    return null;
+}
+
+/**
+ * «pinta de rojo las columnas repetidas y de amarillo las vigas sin partida» → ['pinta de rojo las columnas repetidas',
+ * 'pinta de amarillo las vigas sin partida']; también «pinta las columnas de rojo y las vigas de azul». null: no son
+ * varios colores.
+ */
+export function variosColores(frase) {
+    const ps = palabras(frase);
+    const v = ps.findIndex(p => ['pinta', 'pintar', 'pintame', 'colorea', 'colorear', 'coloreame'].includes(p));
+    if (v < 0) return null;
+    const colores = ps.map((p, i) => (i > v && COLORES.some(([, , formas]) => formas.includes(p)) ? i : -1)).filter(i => i >= 0);
+    if (colores.length < 2) return null;
+    const nexo = ['de', 'en', 'con', 'color', 'y', 'e', 'a'];
+    const delante = ps.slice(v + 1, colores[0]).every(p => nexo.includes(p));   // el color va antes de lo que se pinta
+    const tramos = [];
+    for (const [n, c] of colores.entries()) {
+        let a = delante ? c + 1 : (n ? colores[n - 1] + 1 : v + 1);
+        let b = delante ? (colores[n + 1] ?? ps.length) : c;
+        while (a < b && ['y', 'e', ...(delante ? ['a'] : [])].includes(ps[a])) a++;
+        while (b > a && nexo.includes(ps[b - 1])) b--;
+        if (b <= a) return null;   // un color sin nada que pintar: no se adivina
+        tramos.push(`pinta de ${ps[c]} ${ps.slice(a, b).join(' ')}`);
+    }
+    return tramos;
 }
 
 /**
@@ -132,12 +183,12 @@ function decidir(r, verbos) {
     let tambien = unicos.slice(1);
     if (r.catalogo?.tipo === 'parametros') { if (accion) tambien.unshift(accion); accion = 'catalogo'; }
     else if (r.revision) { if (accion && accion !== 'revisar') tambien.unshift(accion); accion = 'revisar'; }
-    else if (r.medida?.tipo === 'campo' && (accion === null || ['contar', 'aislar', 'revisar'].includes(accion))) {
-        if (accion === 'aislar') tambien.unshift('aislar');
+    else if (r.medida?.tipo === 'campo' && (accion === null || ['contar', 'revisar', ...MANOS_SOBRE_ELEMENTOS].includes(accion))) {
+        if (MANOS_SOBRE_ELEMENTOS.includes(accion)) tambien.unshift(accion);
         accion = 'sumar';
     } else if (accion === 'sumar' && !r.medida) r.medida = { tipo: 'campo', alias: null, clave: null };
     if (accion === 'revisar' && !r.revision) accion = null;
-    if (accion === 'aislar' && tambien.includes('contar')) { accion = 'contar'; tambien.unshift('aislar'); }
+    if (MANOS_SOBRE_ELEMENTOS.includes(accion) && tambien.includes('contar')) { tambien.unshift(accion); accion = 'contar'; }
     if (!accion && (r.filtros.length || r.grupos.length || r.medida || r.ausentes.length || r.porcentaje || r.orden)) accion = 'contar';
     tambien = [...new Set(tambien)].filter(x => x !== accion && !(accion === 'sumar' && x === 'contar') && !(accion === 'revisar' && x === 'contar'));
     r.tambien = tambien;
@@ -148,7 +199,7 @@ function decidir(r, verbos) {
 
 /** ¿Dónde se corta «X y píntalos de rojo»? El índice de la «y», o -1. Solo si tras la «y» viene una orden. */
 function corteDeDosOrdenes(ps) {
-    const verbosSueltos = new Set(ORDENES.filter(o => ['aislar', 'ocultar', 'colorear', 'sumar'].includes(o.accion))
+    const verbosSueltos = new Set(ORDENES.filter(o => ['aislar', 'ocultar', 'colorear', 'sumar', 'seleccionar', 'acercar'].includes(o.accion))
         .flatMap(o => o.frases).filter(f => !f.includes(' ') && !['ver', 'solo', 'show', 'colores'].includes(f)));
     for (let i = 1; i < ps.length - 1; i++) {
         if (!['y', 'e', 'luego', 'despues'].includes(ps[i])) continue;
@@ -226,6 +277,7 @@ export function entender(frase, v = crearVocabulario(), { ignorar = [], sinCorte
         color: null, seguimiento: null, donde: false, sinRepetidos: false,
     };
     const verbos = [];
+    const referencias = [];   // los filtros de «lo que hay en pantalla», para negarlos cuando se sepan las negaciones
 
     // 0 · Lo que el usuario pidió no tener en cuenta.
     const aIgnorar = new Set(ignorar.flatMap(x => palabras(x)));
@@ -239,6 +291,55 @@ export function entender(frase, v = crearVocabulario(), { ignorar = [], sinCorte
         if (!e) return;
         marcar(i, i + 1, 'accion'); verbos.push(e.accion);
         if (e.pronombre) r.seguimiento = 'fuerte';
+    });
+
+    // 0.15 · Lo que hay en pantalla: «de este mismo tipo», «de lo aislado», «a ellas». Antes que los verbos: «aisladas» no
+    //        es «aísla». «Estas columnas» (con su nombre detrás) no señala: lo decide el paso 11, como siempre.
+    const ponerReferencia = (f, desde, hasta) => { marcar(desde, hasta, 'referencia'); const x = { ...f, escrito: ps.slice(desde, hasta).join(' '), i: desde }; r.filtros.push(x); referencias.push(x); };
+    const columnaComun = nombre => { const c = v.comunes?.find(x => x.nombre === nombre && x.claves.length); return c ? { clave: c.claves[0], candidatas: c.claves } : {}; };
+    for (const f of porLargo(IGUAL_A_ESTE)) {
+        const h = buscar(f, 0, true);
+        if (!h) continue;
+        const tipo = COLUMNAS_COMUNES.find(c => c.nombre === 'tipo');
+        ponerReferencia({ tipo: 'mismo', nombre: tipo.nombre, ...columnaComun(tipo.nombre), de: '@seleccion' }, ...h);
+        break;
+    }
+    for (let i = 0; i < ps.length; i++) {   // «(de) (este|el) mismo tipo (que el seleccionado)», «este nivel»
+        const propio = MISMO.includes(ps[i]);
+        if (uso[i] !== null || !(propio || ['este', 'esta'].includes(ps[i]))) continue;
+        let que = null;
+        for (const [nombre, formas] of [['nivel', ['nivel', 'piso']], ...(propio ? [['categoria', ['categoria']], ['disciplina', ['disciplina', 'especialidad']],
+            ...COLUMNAS_COMUNES.map(c => [c.nombre, c.formas.filter(f => !f.endsWith('s') || f === 'type')])] : [])]) {
+            for (const f of formas) { const fo = formaDe(f); if ((!que || fo.length > que.largo) && libre(i + 1, i + 1 + fo.length) && coinciden(ps.slice(i + 1, i + 1 + fo.length), fo) !== null) que = { nombre, largo: fo.length }; }
+        }
+        if (!que) continue;
+        let desde = i, hasta = i + 1 + que.largo;
+        while (desde > 0 && uso[desde - 1] === null && ['de', 'del', 'este', 'esta', 'el', 'la', 'en', 'al'].includes(ps[desde - 1])) desde--;
+        for (const cola of ['que el elemento seleccionado', 'que lo seleccionado', 'que el seleccionado', 'que la seleccionada', 'que este', 'que esta', 'que el', 'que la'])
+            if (exacta(ps.slice(hasta, hasta + formaDe(cola).length), formaDe(cola)) && libre(hasta, hasta + formaDe(cola).length)) { hasta += formaDe(cola).length; break; }
+        ponerReferencia({ tipo: 'mismo', nombre: que.nombre, ...columnaComun(que.nombre), de: '@seleccion' }, desde, hasta);
+    }
+    if (!PREGUNTA_POR_SELECCION.some(f => buscar(f)) && !ORDENES.find(o => o.accion === 'queVeo').frases.some(f => buscar(f, 0, true))) {
+        for (const [ref, formas] of REFERENCIAS) for (const f of porLargo(formas)) {
+            const h = buscar(f, 0, !f.includes(' '));
+            if (!h || referencias.some(x => x.de === ref)) continue;
+            // «los pintados de rojo»: solo los de ese color.
+            const color = ref === '@pintado' && ['de', 'en'].includes(ps[h[1]]) ? COLORES.find(([, , fs]) => fs.includes(ps[h[1] + 1])) : null;
+            ponerReferencia({ tipo: 'claves', de: color ? `${ref}:${color[0]}` : ref, claves: [], origen: NOMBRE_DE_REFERENCIA[ref] + (color ? ` de ${color[0]}` : '') }, h[0], color ? h[1] + 2 : h[1]);
+        }
+    }
+    // Pronombre suelto: «de estos», «a ellas», «entre esos», «pinta esos de rojo», «muestra solo estos».
+    const NO_ES_NOMBRE = new Set(['que', 'de', 'del', 'no', 'sin', 'con', 'por', 'en', 'y', 'e', 'tienen', 'tiene', 'hay', 'estan', 'son', 'cuantos', 'cuantas', 'cual', 'cuales', 'a']);
+    ps.forEach((p, i) => {
+        if (uso[i] !== null || referencias.length) return;
+        const ref = Object.keys(PRONOMBRES).find(k => PRONOMBRES[k].includes(p));
+        if (!ref) return;
+        const sig = ps[i + 1], previa = ps[i - 1];
+        if (sig !== undefined && !NO_ES_NOMBRE.has(sig) && !COLORES.some(([, , fs]) => fs.includes(sig)) && !(['de', 'entre'].includes(previa) && uso[i - 1] === null)) return;
+        // «solo los de…», «esos del nivel 2»: sin «de», «a» ni «entre» delante sigue siendo continuar la pregunta.
+        if (!['de', 'a', 'entre', 'con', 'sobre', 'en'].includes(previa) && sig !== undefined && ['de', 'del', 'en', 'por', 'que', 'y', 'con'].includes(sig) && !COLORES.some(([, , fs]) => fs.includes(ps[i + 2]))) return;
+        if (p === 'este' && sig !== undefined) return;
+        ponerReferencia({ tipo: 'claves', de: ref, claves: [], origen: `${p}` }, i, i + 1);
     });
 
     // 0.2 · Texto o dato en una columna (antes de «contiene», que también es geometría).
@@ -330,8 +431,12 @@ export function entender(frase, v = crearVocabulario(), { ignorar = [], sinCorte
     });
 
     // 2 · Órdenes de frase hecha que llevan palabras comunes («muestra todo», «quita los colores», «vista en planta»).
+    //     «Selecciona» va antes y exacto: con la tolerancia era «seleccionado».
+    for (const f of ORDENES.find(o => o.accion === 'seleccionar').frases) buscarTodas(f, h => { marcar(...h, 'accion'); verbos.push('seleccionar'); }, true);
+    const hablaDeMedida = MEDIDAS.some(m => m.formas.some(f => buscar(f, 0, true)));   // «volumen de corte en el nivel 2» no es cortar
     for (const o of ORDENES.filter(o => FRASES_HECHAS.includes(o.accion))) {
-        for (const f of porLargo(o.frases)) buscarTodas(f, h => { marcar(...h, 'accion'); verbos.push(o.accion); });
+        if (o.accion === 'corte' && hablaDeMedida) continue;
+        for (const f of porLargo(o.frases)) buscarTodas(f, h => { marcar(...h, 'accion'); verbos.push(o.accion); }, EXACTAS.includes(o.accion));
     }
 
     // 2.5 · Porcentaje, «dónde están», catálogo de parámetros.
@@ -433,6 +538,8 @@ export function entender(frase, v = crearVocabulario(), { ignorar = [], sinCorte
         }
         return false;
     };
+
+    for (const f of referencias) if (negadoEn(f.i)) f.negado = true;   // «los que no están aislados»
 
     // 4 · Agrupar: «por nivel», «en cada modelo», «por modelo y categoría», «por tipo»; «cuántos modelos».
     const agrupar = g => {
@@ -648,7 +755,7 @@ export function entender(frase, v = crearVocabulario(), { ignorar = [], sinCorte
         for (let i = 0; i + largo <= ps.length; i++) {
             if (!libre(i, i + largo)) continue;
             const tramo = ps.slice(i, i + largo);
-            if (largo === 1 && RELLENO.has(tramo[0])) continue;
+            if (largo === 1 && (RELLENO.has(tramo[0]) || ESCRITURA.ordenes.includes(tramo[0]))) continue;   // «borra» no es «barras»
             let mejor = null;
             for (const e of entradas) {
                 if (e.forma.length !== largo) continue;
@@ -720,13 +827,32 @@ export function entender(frase, v = crearVocabulario(), { ignorar = [], sinCorte
     // Un «solo», «esos» con su propio sujeto (una categoría o una revisión) no sigue a nadie.
     if (r.seguimiento === 'debil' && (r.filtros.some(f => f.tipo === 'categoria') || r.revision || r.catalogo)) r.seguimiento = null;
 
+    // «Lo seleccionado» a secas, o «qué tiene lo seleccionado»: la ficha del elemento, no un recuento.
+    const soloSeleccion = r.filtros.length === 1 && r.filtros[0].de === '@seleccion' && r.filtros[0].tipo === 'claves' && !r.filtros[0].negado;
+    if (soloSeleccion && !verbos.length && !r.revision && !r.grupos.length && !r.orden && !r.porcentaje && !r.catalogo && !(r.medida?.tipo === 'campo')) {
+        r.filtros = []; r.medida = null; verbos.push('seleccionado');
+    }
+    // Una referencia ya dice sobre qué elementos es: no se sigue además a la pregunta anterior.
+    if (referencias.length && r.filtros.some(f => referencias.includes(f)) && r.seguimiento !== 'fuerte') r.seguimiento = null;
+
     decidir(r, verbos);
+    if (SOLO_DEL_VISOR.includes(r.accion)) r.seguimiento = null;
     r.uso = ps.map((p, i) => [p, uso[i]]);
     return r;
 }
 
 const copia = x => JSON.parse(JSON.stringify(x));
-const mismoFiltro = (a, b) => a.tipo === b.tipo && !!a.negado === !!b.negado && (a.clave ?? null) === (b.clave ?? null);
+const mismoFiltro = (a, b) => a.tipo === b.tipo && !!a.negado === !!b.negado && (a.clave ?? null) === (b.clave ?? null) && (a.de ?? null) === (b.de ?? null);
+
+/**
+ * Un intento que es «estos elementos»: para seguir («selecciónalas») a una respuesta que no salió de una sola frase (la
+ * de Claude, la de varios colores) o a lo que hay aislado en el visor.
+ */
+export function intentoDeClaves(claves, origen, frase = '') {
+    return { frase, accion: 'contar', tambien: [], medida: null, filtros: [{ tipo: 'claves', claves: [...claves], origen, escrito: origen, i: -1 }], grupos: [],
+        contarGrupos: false, revision: null, ausentes: [], noPuedo: [], dudas: [], ignoradas: [], orden: null, porcentaje: null, catalogo: null, color: null,
+        seguimiento: null, donde: false, sinRepetidos: false, deClaves: true };
+}
 
 /**
  * Seguir una pregunta: lo nuevo sustituye a lo de antes del mismo tipo (otro nivel, otra categoría) y lo demás se
@@ -761,7 +887,7 @@ export function continuar(previo, actual, { enLaMismaFrase = false } = {}) {
     if (enLaMismaFrase) for (const a of antes) if (!verbos.includes(a)) verbos.push(a);
     const accionNueva = actual.verbos?.[0];
     if (r.revision && accionNueva && accionNueva !== 'revisar') verbos.unshift('revisar');
-    if (accionNueva && accionNueva !== 'sumar' && !actual.medida && r.medida?.tipo === 'campo' && !['aislar', 'ocultar', 'colorear'].includes(accionNueva)) r.medida = null;
+    if (accionNueva && accionNueva !== 'sumar' && !actual.medida && r.medida?.tipo === 'campo' && !['ocultar', 'colorear', ...MANOS_SOBRE_ELEMENTOS].includes(accionNueva)) r.medida = null;
     if (accionNueva === 'colorear' && !enLaMismaFrase && !actual.grupos.length) { r.grupos = []; r.contarGrupos = false; }
     if (!enLaMismaFrase) r.sigue = previo.sigue ? `${previo.sigue} → ${previo.frase}` : previo.frase;
     r.frase = actual.frase;
