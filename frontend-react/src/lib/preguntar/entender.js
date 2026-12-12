@@ -257,14 +257,14 @@ export function entender(frase, v = crearVocabulario(), { ignorar = [], sinCorte
         return mejor;
     };
     /** Una columna por su nombre común («tipo», «familia», «comentarios») o por el suyo. { clave, candidatas, nombre, i, j }. */
-    const columnaComunEn = (pos, alFinal = false) => {
+    const columnaComunEn = (pos, alFinal = false, soloComunes = false) => {
         let mejor = null;
         for (const c of v.comunes || []) for (const f of c.formas) {
             const i = alFinal ? pos - f.length : pos, j = i + f.length;
             if (!libre(i, j) || coinciden(ps.slice(i, j), f) === null) continue;
             if (!mejor || f.length > mejor.j - mejor.i) mejor = { clave: c.claves[0], candidatas: c.claves, nombre: c.nombre, plural: c.plural, i, j };
         }
-        const col = columnaEn(pos, alFinal);
+        const col = soloComunes ? null : columnaEn(pos, alFinal);
         if (col && (!mejor || col.j - col.i > mejor.j - mejor.i)) return col;
         return mejor;
     };
@@ -554,6 +554,13 @@ export function entender(frase, v = crearVocabulario(), { ignorar = [], sinCorte
         const col = columnaComunEn(i);
         return col ? { tipo: 'campo', ...col } : null;
     };
+    // «qué tipos de puertas hay»: el tipo, agrupando puertas, aunque el frente tenga una columna «TIPO DE PUERTA» (CS_SECHURA).
+    const grupoComunEn = (i) => {
+        const g = grupoEn(i);
+        if (!g || g.tipo !== 'campo' || g.candidatas) return g;
+        const c = columnaComunEn(i, false, true);
+        return c ? { tipo: 'campo', ...c } : g;
+    };
 
     // 3.3 · Ordenar: «qué nivel tiene más tuberías», «la categoría con más elementos…», «las 10 columnas de mayor volumen».
     for (let o = 0; o < ps.length && !r.orden; o++) {
@@ -614,7 +621,7 @@ export function entender(frase, v = crearVocabulario(), { ignorar = [], sinCorte
     }
     for (let i = 0; i < ps.length; i++) {   // «qué tipos de muro hay», «cuáles familias hay»
         if (uso[i] !== null || !['que', 'cuales'].includes(ps[i])) continue;
-        const g = grupoEn(i + 1);
+        const g = grupoComunEn(i + 1);
         if (!g || (g.tipo !== 'campo' && singular(ps[g.j - 1]) === ps[g.j - 1])) continue;   // «qué nivel» sin ordenar: no agrupa
         if (g.tipo === 'campo' && !g.candidatas) continue;   // solo los nombres comunes (tipo, familia…), no cualquier columna
         marcar(g.i, g.j, 'grupo'); agrupar(g);
@@ -637,7 +644,7 @@ export function entender(frase, v = crearVocabulario(), { ignorar = [], sinCorte
     }
     ps.forEach((p, i) => {   // «cuántos modelos (hay)», «cuántos niveles», «cuántos tipos de muro»: contar los grupos
         if (!['cuantos', 'cuantas'].includes(p) || i + 1 >= ps.length || uso[i + 1] !== null) return;
-        const g = grupoEn(i + 1);
+        const g = grupoComunEn(i + 1);
         if (!g || (g.tipo === 'campo' && !g.candidatas)) return;
         marcar(g.i, g.j, 'grupo'); agrupar(g); r.contarGrupos = true;
     });

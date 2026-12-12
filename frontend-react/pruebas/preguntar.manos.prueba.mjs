@@ -62,6 +62,13 @@ const cat = (c, n) => f => f._v.cat === c && (n === undefined || f._v.nivel === 
     const no = await pregunta('haz un corte');
     caso('corte sin nivel: no corta, lo dice', no.respuesta.tipo !== 'cifra' && !no.acciones.length && /nivel/.test(no.respuesta.texto), no.respuesta.texto);
 }
+{   // Planos en el infinito (los pone la propia aplicación): ni se tocan ni se mencionan.
+    const { pregunta, ve, visor } = await nueva({ cortesPrevios: 0 });
+    visor.juegos.set('aplicacion', [{ x: 0, y: 0, z: -1, w: -1e20 }, { x: 0, y: 0, z: 1, w: -1e20 }]);
+    const r = await pregunta('haz un corte en el segundo nivel');
+    const q = await pregunta('¿qué estoy viendo?');
+    caso('planos en el infinito: siguen ahí y no se cuentan', ve().cortes === 3 && !/ya tenía/.test(r.hecho[0].texto) && !/no puse yo/.test(q.respuesta.texto), r.hecho[0].texto);
+}
 {   // Un visor sin setCutPlaneSet no pierde los cortes que tiene.
     const { pregunta, ve, visor } = await nueva();
     delete visor.v.impl.setCutPlaneSet;
@@ -148,6 +155,15 @@ const cat = (c, n) => f => f._v.cat === c && (n === undefined || f._v.nivel === 
     caso('«muros sin marca» sigue dando su cifra', muros.respuesta.claves.length === de(f => f._v.cat === 'Walls' && f._v.marcaVacia).length);
     const colores = await pregunta('borra los colores');
     caso('«borra los colores» es de la vista', colores.acciones[0]?.que === 'quitarColores');
+}
+{   // CS_SECHURA tiene una columna «TIPO DE PUERTA»: «tipos» no puede quedar sin entender por eso.
+    const { crearVocabulario, entender } = await import('../src/lib/preguntar/entender.js');
+    const { valoresDelFrente } = await import('../src/lib/preguntar/responder.js');
+    const v2 = crearVocabulario({ ...valoresDelFrente(filas, ctx), columnas: [...ctx.claves, 'Otra::TIPO DE PUERTA'] });
+    for (const f of ['¿Qué tipos de puertas hay y cuántas de cada uno?', 'cuántos tipos de puertas hay']) {
+        const i = entender(f, v2);
+        caso(`«${f}» con una columna «TIPO DE PUERTA»`, !i.dudas.length && i.grupos[0]?.nombre === 'tipo' && i.filtros[0]?.valores?.includes('Doors'), JSON.stringify(i));
+    }
 }
 {   // La columna del tipo, leída en el modelo donde tiene dato; y la ficha lleva la referencia, no los elementos.
     const { pregunta, visor } = await nueva();

@@ -174,9 +174,9 @@ await correr('frente de prueba', prepararFrente(), { urns: MODELOS.map(m => m.ur
 
 if (fs.existsSync(COPIA)) {
     const d = JSON.parse(zlib.gunzipSync(fs.readFileSync(COPIA)).toString('utf8'));
-    const filas = d.filas.map(([m, ext, dbId, Name, ...v]) => { const f = { source_urn: d.modelos[m].urn, external_id: ext, dbId, Name }; v.forEach((x, i) => { if (x !== null && x !== undefined) f[d.columnas[i]] = x; }); return f; });
-    const ctx = contextoDelFrente({ claves: d.columnas, modelos: d.modelos });
-    const vocab = crearVocabulario({ ...valoresDelFrente(filas, ctx), columnas: d.columnas });
+    const filas = d.filas.map(([m, ext, Name, ...v], n) => { const f = { source_urn: d.modelos[m].urn, source_lineage: d.modelos[m].linaje, external_id: ext, dbId: n + 1, Name }; v.forEach((x, i) => { if (x !== null && x !== undefined) f[d.columnas[i]] = x; }); return f; });
+    const ctx = contextoDelFrente({ claves: d.claves, modelos: d.modelos });
+    const vocab = crearVocabulario({ ...valoresDelFrente(filas, ctx), columnas: d.claves });
     caso('copia: 284.089 elementos en 61 modelos', filas.length === DATOS.frente.elementos && d.modelos.length === DATOS.frente.modelos, `${filas.length} en ${d.modelos.length}`);
     await correr('CS_SECHURA', { filas, ctx, vocab }, { urns: d.modelos.map(m => m.urn), st: vocab.disciplinas.find(x => /^ST\b/.test(x)), material: true, real: true });
 } else console.log('Cifras reales: sin comprobar (no está la copia del inventario en esta máquina).');

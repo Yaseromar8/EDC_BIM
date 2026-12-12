@@ -1,7 +1,7 @@
 # 93 · Preguntar: ojos, manos, comprobación y aprender
 
 11-dic-2026. Parte de las 17 pruebas del dueño en producción (CS_SECHURA, `802787b9`). Plan aprobado por el
-dueño el 11-dic («si, hazlo»). **Bloques 0–4 construidos en local, sin publicar; falta probarlos con el modelo real (§ final).**
+dueño el 11-dic («si, hazlo»). **Bloques 0–4 construidos y probados en local con CS_SECHURA, sin publicar (§ final).**
 Mientras se construye no se llama a la API: gramática y respuestas simuladas de Claude.
 
 **Migración: no hace falta.** Lo que ve Claude va en `preguntar_claude.contexto` (JSONB, migración 56). Las frases con varias
@@ -94,13 +94,37 @@ los repetidos dentro del mismo modelo: «duplicados». La respuesta lo dice.
 `npm run bancos:preguntar` corre los 12 bancos, y GitHub lo hará en cada cambio (unos 3 min más): **12/12**. Nuevos:
 - `preguntar.diecisiete`: las 17 del dueño, 45/45 con el frente de prueba. Con la copia del inventario, además, sus cifras
   reales (`PREGUNTAR_INVENTARIO`, por defecto `D:/preguntar-banco/CS_SECHURA.json.gz`, fuera de git).
-- `preguntar.manos`: 57/57, leyendo el estado del visor después de cada orden.
+- `preguntar.manos`: 60/60, leyendo el estado del visor después de cada orden.
 - `preguntar.comprobar`: 53/53, calculadora, comprobación, corrección y aprender.
 - `probar-preguntar.html`: el panel real con un visor de mentira y Claude simulado, recorrido entero en el navegador.
 
 pytest de Preguntar: 100/100.
 
+## Con CS_SECHURA (11-dic, sesión del dueño, solo lectura)
+
+La copia del inventario se leyó una vez y está en `D:/preguntar-banco/CS_SECHURA.json.gz` (4,8 MB, 29 columnas). **Las 17 con
+sus cifras reales: 119/119.** El panel nuevo se montó en la pestaña del dueño, sobre el visor publicado con los 61 modelos, con
+el servidor simulado: nada se escribió y Claude no se llamó. Estado leído del visor:
+
+| Orden | En el visor |
+|---|---|
+| aísla las columnas del cuarto nivel → selecciónalas → acércate a ellas | 286 aisladas, 286 seleccionadas, la cámara sobre ellas |
+| haz un corte en el segundo nivel | un plano más, a 1,20 m sobre el piso (4,34 m); se ve la planta. Los que había siguen |
+| pinta de rojo las columnas repetidas y de amarillo las vigas sin partida | 1.696 rojos y 1.613 amarillos |
+| oculta los muros → ¿qué estoy viendo? | 53.148 ocultos; «quedan 230.941 en 61 modelos» |
+| aísla los muros del segundo nivel → de lo aislado, ¿cuántos no tienen partida? | 13.332; 16 |
+| clic en un muro → ¿cuántos de este mismo tipo hay? | 908, en 6 niveles |
+| borra los muros que no tienen marca | «Preguntar solo lee»; nada cambió |
+
+Salieron y se corrigieron tres cosas:
+- «¿Qué tipos de puertas hay…?» no se entendía porque el frente tiene una columna «TIPO DE PUERTA»; en producción esa
+  pregunta va a Claude y cuesta. Ahora la responde la gramática (83 tipos, 774 puertas).
+- Los «2 planos de corte» del visor están en el infinito y no cortan nada: ya no se mencionan.
+- La altura del nivel se calculaba con los primeros 1.500 elementos, de uno o dos modelos; ahora, repartidos por todos.
+
+**Límite del corte:** los edificios de CS_SECHURA tienen pisos a distinta cota (segundo nivel: 2,3, 3,4 y 4,3 m). El corte va a
+la más repetida y avisa del porcentaje que coincide.
+
 ## Falta
-1. La copia del inventario y la prueba en el visor con CS_SECHURA: hace falta que el dueño entre con su cuenta.
-2. Su OK para publicar (backend primero, luego visor).
-3. Repetir las 17 con Claude, con el costo dicho antes.
+1. OK del dueño para publicar (backend primero, luego visor).
+2. Repetir las 17 con Claude, con el costo dicho antes (0,60–0,90 US$).

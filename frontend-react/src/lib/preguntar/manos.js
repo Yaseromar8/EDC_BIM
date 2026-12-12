@@ -20,6 +20,9 @@ const urnSegura = u => String(u ?? '').replace(/\+/g, '-').replace(/\//g, '_').r
 const n_ = n => n.toLocaleString('es-PE');
 const plural = (n, uno, varios) => `${n_(n)} ${n === 1 ? uno : varios}`;
 
+// El visor puede tener planos puestos en el infinito, que no cortan nada (CS_SECHURA: dos, a 1e20): no se cuentan.
+const cortesQueCortan = v => (v.getCutPlanes?.() || []).filter(p => !(Math.abs(p.w) > 1e12)).length;
+
 /** Lo que Preguntar hizo en el visor: vive fuera del panel (cerrarlo no lo borra). */
 export const crearEstado = () => ({ hecho: {}, pintado: [], corte: null, vistas: [] });
 
@@ -30,11 +33,16 @@ export const crearEstado = () => ({ hecho: {}, pintado: [], corte: null, vistas:
 export function cotaDelNivel(filas, ctx, cajaDe, { max = 1500 } = {}) {
     const votos = new Map();   // centímetros → veces
     let mirados = 0;
+    const sirven = [];
     for (const f of filas) {
-        if (mirados >= max) break;
         const c = String((ctx.claveCategoria ? ctx.valorDe(f, ctx.claveCategoria) : '') ?? '').toLowerCase();
-        const base = /wall|muro|column|pilar/.test(c), arriba = /^(floors?|suelos?|losas?)$/.test(c);
-        if (!base && !arriba) continue;
+        const base = /wall|muro|column|pilar/.test(c);
+        if (base || /^(floors?|suelos?|losas?)$/.test(c)) sirven.push([f, base]);
+    }
+    // Repartidos por todo el nivel: los primeros son de uno o dos modelos, y cada edificio puede tener su cota.
+    const paso = Math.max(1, sirven.length / max);
+    for (let x = 0; x < sirven.length; x += paso) {
+        const [f, base] = sirven[Math.floor(x)];
         const caja = cajaDe?.(f);
         if (!caja) continue;
         const v = caja.split(',').map(Number);
@@ -119,7 +127,7 @@ export function crearManos({ filas, ctx = null, win = globalThis.window, irA = i
         // La frase que lo hizo solo vale si sigue siendo lo mismo: si se aisló otra cosa a mano, se calla.
         const sigue = (que, l) => (estado.hecho[que] && l && estado.hecho[que].n === l.claves.length ? estado.hecho[que].frase : '');
         return { modelos: ms.length, seleccion, aislado, oculto: ocultos.enVisor ? ocultos : null, pintado: estado.pintado, corte: estado.corte,
-            cortesAjenos: Math.max(0, (v.getCutPlanes?.() || []).length - (estado.corte ? 1 : 0)), origen: { aislado: sigue('aislado', aislado), oculto: sigue('oculto', ocultos) } };
+            cortesAjenos: Math.max(0, cortesQueCortan(v) - (estado.corte ? 1 : 0)), origen: { aislado: sigue('aislado', aislado), oculto: sigue('oculto', ocultos) } };
     }
 
     // ── La vista anterior ─────────────────────────────────────────────────────────────────────────────────────────
@@ -269,7 +277,8 @@ export function crearManos({ filas, ctx = null, win = globalThis.window, irA = i
         const cubo = v.getExtension?.('Autodesk.ViewCubeUi');
         try { cubo?.setViewCube ? cubo.setViewCube('top') : v.setViewCube?.('top'); } catch { /* sin cubo: la cámara se queda */ }
         const dudoso = cota.acuerdo < 0.5 ? ` Ojo: solo el ${Math.round(cota.acuerdo * 100)} % de los elementos de ese nivel coinciden en la altura; puede haber edificios a distinta cota.` : '';
-        const ajenos = antes > 0 ? ` El visor ya tenía ${plural(antes, 'plano de corte', 'planos de corte')}: no ${antes === 1 ? 'lo' : 'los'} toqué.` : '';
+        const otros = cortesQueCortan(v) - 1;
+        const ajenos = otros > 0 ? ` El visor ya tenía ${plural(otros, 'plano de corte', 'planos de corte')}: no ${otros === 1 ? 'lo' : 'los'} toqué.` : '';
         return { ok: true, texto: `Corte horizontal a ${ALTURA_DE_CORTE_M.toLocaleString('es-PE')} m sobre el piso de «${rotulo}», visto desde arriba.${dudoso}${ajenos}`,
             detalle: `Piso del nivel a ${cota.metros.toLocaleString('es-PE', { maximumFractionDigits: 2 })} m en las coordenadas del visor: ahí coincide el ${Math.round(cota.acuerdo * 100)} % de ${plural(cota.mirados, 'elemento', 'elementos')} (base de muros y columnas, cara de arriba de losas).` };
     }
