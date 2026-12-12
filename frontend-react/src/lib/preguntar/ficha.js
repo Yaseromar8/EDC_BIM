@@ -232,8 +232,10 @@ export function validarFicha(ficha, { ctx, vocab }) {
         }
     }
     const grupos = [];
-    if (ficha.agrupar !== undefined && !Array.isArray(ficha.agrupar)) mal('«agrupar» tiene que ser una lista.');
-    for (const [n, g] of (Array.isArray(ficha.agrupar) ? ficha.agrupar : []).entries()) {
+    // Uno solo, sin lista («agrupar: disciplina»), se entiende igual: rechazarlo le costaba a Claude otra vuelta.
+    const agrupar = typeof ficha.agrupar === 'string' || esObjeto(ficha.agrupar) ? [ficha.agrupar] : ficha.agrupar;
+    if (agrupar !== undefined && !Array.isArray(agrupar)) mal('«agrupar» tiene que ser una lista.');
+    for (const [n, g] of (Array.isArray(agrupar) ? agrupar : []).entries()) {
         if (GRUPOS.includes(g)) grupos.push({ tipo: g });
         else if (esObjeto(g) && Object.keys(g).length === 1 && g.columna !== undefined) {
             const c = columna(g.columna, `agrupar[${n}]`);

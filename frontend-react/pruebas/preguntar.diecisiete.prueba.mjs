@@ -65,7 +65,8 @@ function guiones({ st, material }) {
         7: { pasos: [
             { nombre: 'sin_partida', ficha: { accion: 'revisar', revision: { tipo: 'sinPartida' }, agrupar: ['disciplina'], porcentaje: true } },
             { nombre: 'niveles', ficha: { accion: 'revisar', revision: { tipo: 'nivelesMal' } } },
-        ], texto: () => 'Ningún elemento tiene un nivel mal escrito [niveles].', corregido: c => `Hay ${c('niveles')} niveles escritos de varias formas [niveles].`, cifras: { niveles_mal_grupos: 'niveles' } },
+            { nombre: 'niveles_pct', ficha: { accion: 'revisar', revision: { tipo: 'nivelesMal' }, agrupar: 'disciplina', porcentaje: true } },   // así lo pidió Claude el 11-dic
+        ], texto: () => 'Ningún elemento tiene un nivel mal escrito [niveles_pct].', corregido: c => `Hay ${c('niveles')} niveles escritos de varias formas [niveles].`, cifras: { niveles_mal_grupos: 'niveles' } },
         16: { pasos: [{ nombre: 'acero', ficha: { accion: 'contar', filtros: [COL, { tipo: 'contiene', columna: material ? 'material' : 'tipo', texto: material ? 'steel' : '40x40' }], ver: 'aislar' } }],
             texto: c => `Pedí aislar ${c('acero')} columnas [acero].`, cifras: { columnas_acero: 'acero' } },
     };
@@ -120,7 +121,7 @@ async function correr(titulo, base, { urns, st, material, real }) {
     sinMarcas(6, seis);
     caso(`${t(6)}: aísla Y pinta dos grupos (leído del visor)`, e6.aislados.length === seis.cifra('st') && new Set(e6.colores.values()).size === 2 && seis.hecho.every(h => h.ok), JSON.stringify(seis.hecho));
     const siete = await conClaude(7);
-    caso(`${t(7)}: el «ninguno» falso vuelve a Claude y sale corregido`, siete.corregida && !siete.marcas.length && /niveles escritos de varias formas/.test(siete.texto) && /\[niveles\] dio/.test(siete.backend.vistas[2].problemas[0]), JSON.stringify(siete.backend.vistas[2]));
+    caso(`${t(7)}: el «ninguno» falso vuelve a Claude y sale corregido`, siete.corregida && !siete.marcas.length && /niveles escritos de varias formas/.test(siete.texto) && /\[niveles_pct\] dio (?!0 %)/.test(siete.backend.vistas[2].problemas[0]), JSON.stringify(siete.backend.vistas[2]));
     await c.preguntar('quita los colores'); await c.preguntar('muestra todo');
     // — Ronda 2 —
     const ocho = await c.preguntar(P.get(8).frase), n4 = entera(ocho);

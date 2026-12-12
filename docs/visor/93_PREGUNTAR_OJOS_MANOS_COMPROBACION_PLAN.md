@@ -125,6 +125,33 @@ Salieron y se corrigieron tres cosas:
 **Límite del corte:** los edificios de CS_SECHURA tienen pisos a distinta cota (segundo nivel: 2,3, 3,4 y 4,3 m). El corte va a
 la más repetida y avisa del porcentaje que coincide.
 
+## Las 17 con Claude de verdad (11-dic, en producción con `f6d6086c`)
+
+**0,57 US$** en total (techo autorizado: 0,90; la primera ronda costó 0,57). Opus 5.5, effort medium. Las cifras de Claude se
+volvieron a calcular con la copia del inventario, y las órdenes, leyendo el visor.
+
+| N.º | Quién | Antes | Ahora | US$ · tiempo |
+|---|---|---|---|---|
+| 1 ¿Qué está mal en estructuras? | Claude | bien | bien: 2.735, 130, 1.689 y 7.293 | 0,12 · 30 s |
+| 2 Primer contra segundo nivel | Claude | sin porcentaje | 5.870,5 y 1.440,6 m³, **307,5 % más**; solo contó los modelos ST, y lo dice (con todos, 5.893,2) | 0,08 · 24 s |
+| 3 Tipos de puertas | visor | Claude, 0,03 | 83 tipos, 774 puertas | 0 · 1 s |
+| 4 ¿4.233,6 m³ es confiable? | Claude | bien | bien: 2.945,2 sin repetidos, 43,7 % de más | 0,09 · 22 s |
+| 5 Encofrados del segundo nivel | Claude | bien | 0 en el segundo; encontró 5 en el primero (cierto) | 0,06 · 25 s |
+| 6 Aísla y pinta según el problema | Claude | no pintó | 62.883 aislados y 4 colores con leyenda | 0,10 · 29 s |
+| 7 ¿Qué disciplina está peor? | Claude | «ningún nivel mal escrito»: falso | **falla otra vez**, corregido en local (abajo) | 0,08 · 23 s |
+| 8–13 Aislar, seleccionar, acercar, ocultar, cortar, pintar | visor | 3 fallaban | las 6 bien | 0 · ≤ 1,3 s |
+| 14 Lo seleccionado | visor | 12,9 s | bien | 0 · < 1 s |
+| 15 Del mismo tipo, por nivel | visor | no lo veía | 672 en 5 niveles | 0 · < 1 s |
+| 16 Columnas de acero | Claude | bien | 1.531 aisladas | 0,04 · 15 s |
+| 17 ¿Qué estoy viendo? | visor | no lo veía | lo aislado, lo pintado y el corte | 0 · < 1 s |
+
+**La 7.** El «ninguno» lo provocó la ficha, no Claude: los niveles mal escritos, pedidos en porcentaje, daban «0 %» porque esa
+revisión no pasaba qué elementos son. La comprobación lo dio por bueno, porque una consulta decía cero. Corregido, y en el
+banco con la ficha que pidió Claude:
+- da 181 elementos (173 en TP, 8 en PL), y el «ninguno» vuelve a Claude;
+- pocos ya no se escribe «0 %», sino «< 0.1 %»;
+- `agrupar: "disciplina"`, sin lista, se acepta: rechazarlo le costó una vuelta.
+
 ## Falta
-1. OK del dueño para publicar (backend primero, luego visor).
-2. Repetir las 17 con Claude, con el costo dicho antes (0,60–0,90 US$).
+1. OK del dueño para publicar la corrección de la 7 (solo el visor).
+2. Aplazado por el dueño: el formato del panel (se ven `**` y tablas con `|`) y el mismo formato de números.

@@ -716,12 +716,15 @@ export function nivelesMalEscritos(de, ctx, intento = { accion: 'revisar', revis
     const donde = parcial ? ' en estos elementos (comparados con todos los del frente)' : '';
     if (!malos.length) return { tipo: 'cifra', entendi: entendido(intento), claves: [], valor: 0, unidad: '',
         texto: `Ningún nivel escrito de dos formas${donde}: ${plural(usos.size, 'nombre de nivel', 'nombres de nivel')}, todos distintos.` };
-    const filasTabla = [];
+    // Los que habría que corregir: los que no llevan la forma más usada. Sin ellos, «en porcentaje» daba 0 % habiendo dos
+    // grupos, y Claude decía «no hay ninguno» (las 17, 11-dic-2026).
+    const filasTabla = [], claves = [];
     for (const g of malos) for (const [i, n] of g.sort((a, b) => todos.get(b).n - todos.get(a).n).entries()) {
         const u = usos.get(n), t = todos.get(n);
+        if (i > 0 && u) claves.push(...u.claves);
         filasTabla.push({ celdas: [i === 0 ? '●' : '', `«${n}»`, (u?.n ?? 0).toLocaleString('es-PE'), ...(parcial ? [t.n.toLocaleString('es-PE')] : []), [...t.modelos].join(', ')], claves: (u ?? t).claves });
     }
-    return conCabeza({ tipo: 'cifra', entendi: entendido(intento), valor: malos.length, unidad: '', aislar: false,
+    return conCabeza({ tipo: 'cifra', entendi: entendido(intento), valor: malos.length, unidad: '', claves, aislar: false,
         tabla: { columnas: ['', 'Nombre', 'Elementos', ...(parcial ? ['En el frente'] : []), 'Modelos'], filas: filasTabla } },
         `${plural(malos.length, 'nivel escrito', 'niveles escritos')} de varias formas${donde}.`, 'El primero de cada grupo es el más usado.');
 }
@@ -820,7 +823,8 @@ function ordenarElementos(intento, de, ctx) {
 /** «qué porcentaje de los elementos no tiene nivel»: la parte es la pregunta entera; el total, lo escrito antes de la frontera. */
 function porcentaje(intento, filas, ctx, op) {
     const parte = responderBase({ ...intento, porcentaje: null, orden: null }, filas, ctx, op);
-    if (parte.tipo !== 'cifra') return parte;
+    // Una cifra que no dice qué elementos son no tiene porcentaje: se da la cifra, nunca un 0 % inventado.
+    if (parte.tipo !== 'cifra' || (!parte.claves?.length && parte.valor)) return parte;
     const delTotal = f => !!f.enTotal;
     const intentoTotal = { ...intento, porcentaje: null, orden: null, revision: null, medida: null, accion: 'contar', tambien: [], grupos: [], contarGrupos: false,
         sigue: null, ignoradas: [], color: null,
@@ -828,7 +832,8 @@ function porcentaje(intento, filas, ctx, op) {
     const totalConRepetidos = filtrar(filtrar(filas, intentoTotal.filtros.filter(f => SIMPLES.includes(f.tipo)), ctx), intentoTotal.filtros.filter(f => DE_VALOR.includes(f.tipo)), ctx);
     const total = intento.sinRepetidos ? quitarRepetidas(totalConRepetidos, filas, ctx).filas : totalConRepetidos;
     const enParte = new Set(parte.claves || []);
-    const pct = (a, b) => (b ? `${(100 * a / b).toLocaleString('es-PE', { maximumFractionDigits: 1 })} %` : '—');
+    // Pocos no es ninguno: 8 de 34.407 se escribe «< 0.1 %», no «0 %».
+    const pct = (a, b) => (!b ? '—' : a && a / b < 0.0005 ? '< 0.1 %' : `${(100 * a / b).toLocaleString('es-PE', { maximumFractionDigits: 1 })} %`);
     const descTotal = intentoTotal.filtros.length ? entendido({ ...intentoTotal, accion: 'contar' }).replace(/^Contar · /, '') : 'todos los elementos del frente';
     let tabla = null;
     if (intento.grupos.length) {

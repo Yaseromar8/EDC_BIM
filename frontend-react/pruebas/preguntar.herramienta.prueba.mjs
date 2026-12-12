@@ -81,5 +81,12 @@ caso('...con tope', buscarColumnas('a', CLAVES, { limite: 2 }).claves.length ===
 }
 caso('las dos herramientas tienen nombre y esquema', HERRAMIENTAS.map(h => h.name).join() === 'consultar_modelo,buscar_columnas' && HERRAMIENTAS.every(h => h.input_schema?.type === 'object'));
 
+{   // Las 17 con Claude (11-dic-2026): pidió los niveles mal escritos por disciplina y en porcentaje; la ficha dio «0 %» y dijo «ninguno».
+    const mal2 = { accion: 'revisar', revision: { tipo: 'nivelesMal' } };
+    const [a, b] = ejecutarPasos([{ nombre: 'a', ficha: mal2 }, { nombre: 'b', ficha: { ...mal2, agrupar: 'disciplina', porcentaje: true } }], frente).pasos;
+    caso('niveles mal escritos: dice cuántos elementos hay que corregir', a.ok && a.elementos >= 1, JSON.stringify(a).slice(0, 300));
+    caso('...y en porcentaje no sale 0', b.ok && !/^0 %/.test(b.cifra) && b.elementos === a.elementos, b.cifra || JSON.stringify(b.motivos));
+    caso('«agrupar: disciplina», sin lista, vale', b.ok && b.tabla?.filas.length > 0);
+}
 console.log(`${ok}/${ok + mal}`);
 process.exit(mal ? 1 : 0);
