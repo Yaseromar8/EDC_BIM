@@ -18,7 +18,7 @@ import { contextoDelFrente, descripcionDelIntento, valoresDelFrente } from '../l
 import { responderConGramatica, siguienteUltimo } from '../lib/preguntar/motor.js';
 import { aplicar, crearEstado, crearManos } from '../lib/preguntar/manos.js';
 import { crearMemoria, recordarTurno } from '../lib/preguntar/pantalla.js';
-import { textoConMarcas } from '../lib/preguntar/comprobar.js';
+import { bloquesDe, numeroDeCita } from '../lib/preguntar/formato.js';
 import { pideEscribir } from '../lib/preguntar/entender.js';
 import { leer, guardar, anotarNoEntendida, quitarNoEntendida, aprendidaDe, aprender, olvidar, cambiarFrase } from '../lib/preguntar/almacenDelFrente.js';
 import { leerDelEquipo, guardarEnEquipo, restaurarEnEquipo, anotarEnEquipo, quitarDelEquipo, frasesQuitadas, pendientesDeSubir } from '../lib/preguntar/servidorDelFrente.js';
@@ -642,19 +642,40 @@ function TablaDeRespuesta({ tabla, copiar, aislar }) {
     );
 }
 
+/** El texto de Claude, con la letra del panel: negrita, listas y tablas en vez de «**» y «|». Cada [paso] es un número
+ *  pequeño entre corchetes (nunca elevado: «310²» parecería un exponente), el mismo que lleva en «Cómo lo calculé»; al pasar por encima, su cifra. */
+function TextoDeClaude({ r, marcas }) {
+    const numeros = numeroDeCita(r.texto, r.pasos);
+    const cifras = new Map(r.pasos.flatMap(p => (p.pasos || []).filter(x => x.ok).map(x => [x.nombre, x.calculo ? x.entendi : x.cifra])));
+    const trozos = l => l.map((t, i) => {
+        if (t.cita) return <span key={i} className="preguntar-cita" title={t.cita.map(n => `${numeros.get(n)} · ${n}: ${cifras.get(n)}`).join('\n')}>{` [${t.cita.map(n => numeros.get(n)).join(', ')}]`}</span>;
+        const x = t.codigo ? <code className="preguntar-pastilla">{t.texto}</code> : t.fuerte ? <strong>{conPastillas(t.texto)}</strong> : conPastillas(t.texto);
+        return t.marca ? <span key={i} className="preguntar-sin-respaldo" title={t.marca.motivo}>{x}{t.cierra && <small> sin respaldo</small>}</span> : <React.Fragment key={i}>{x}</React.Fragment>;
+    });
+    return <div className="preguntar-cifra preguntar-claude-texto">{bloquesDe(r.texto, marcas, new Set(numeros.keys())).map((b, i) => {
+        if (b.tipo === 'titulo') return <p key={i} className="preguntar-claude-titulo">{trozos(b.trozos)}</p>;
+        if (b.tipo === 'parrafo') return <p key={i}>{trozos(b.trozos)}</p>;
+        if (b.tipo === 'lista') return <div key={i} role="list" className="preguntar-claude-lista">{b.items.map((x, j) => (
+            <div key={j} role="listitem" className={x.nivel ? 'preguntar-claude-dentro' : undefined}><span aria-hidden="true">{x.numero ? `${x.numero}.` : '–'}</span><div>{trozos(x.trozos)}</div></div>))}</div>;
+        return <div key={i} className="preguntar-tabla-caja"><table className="preguntar-tabla preguntar-tabla-claude">
+            <thead><tr>{b.columnas.map((c, j) => <th key={j} className={b.numericas[j] ? 'preguntar-num' : undefined}>{trozos(c)}</th>)}</tr></thead>
+            <tbody>{b.filas.map((f, j) => <tr key={j}>{f.map((c, k) => <td key={k} className={b.numericas[k] ? 'preguntar-num' : undefined}>{trozos(c)}</td>)}</tr>)}</tbody>
+        </table></div>;
+    })}</div>;
+}
+
 /** Una respuesta de Claude: su texto (con lo que no tiene respaldo, marcado), lo que pasó en el visor, quién respondió y
  *  cuánto costó, y las fichas que usó. Si Claude se negó o se cortó, se dice arriba, como un problema. `guardar`: el
  *  administrador la aprueba y la próxima vez la responde el visor con esas fichas, sin Claude. */
 function RespuestaDeClaude({ r, aislar, verEnPlanilla, sinClaude, guardar, aprendida }) {
     const problema = r.estado !== 'respondida';
     const fichas = r.pasos.filter(p => p.herramienta === 'consultar_modelo');
-    const marcas = r.marcas || [];
+    const marcas = r.marcas || [], numeros = numeroDeCita(r.texto || '', r.pasos);
     return (
         <div className={`preguntar-respuesta preguntar-claude${problema ? ' preguntar-duda' : ''}`}>
             {problema
                 ? <div className="preguntar-problema preguntar-claude-texto">{r.texto}</div>
-                : <div className="preguntar-cifra preguntar-claude-texto">{textoConMarcas(r.texto, marcas).map((t, i) => (t.marca
-                    ? <span key={i} className="preguntar-sin-respaldo" title={t.marca.motivo}>{t.texto}<small> sin respaldo</small></span> : <React.Fragment key={i}>{t.texto}</React.Fragment>))}</div>}
+                : <TextoDeClaude r={r} marcas={marcas} />}
             {marcas.length > 0 && <div className="preguntar-motivos">
                 <p>Sin respaldo en las consultas. No lo uses sin comprobarlo:</p>
                 <ul>{[...new Set(marcas.map(m => m.motivo))].map(m => <li key={m}>{m}</li>)}</ul>
@@ -677,7 +698,7 @@ function RespuestaDeClaude({ r, aislar, verEnPlanilla, sinClaude, guardar, apren
                             <span>Vuelta {p.vuelta} · {p.herramienta === 'buscar_columnas' ? `buscar columnas «${p.entrada?.texto ?? ''}»: ${p.resumen ?? p.error}` : 'consulta (fichas)'}</span>
                             {p.herramienta === 'consultar_modelo' && <button onClick={() => navigator.clipboard?.writeText(JSON.stringify(p.entrada?.pasos, null, 2))} title="Copiar las fichas" aria-label="Copiar las fichas"><IconoCopiar /></button>}
                             {p.error && p.herramienta === 'consultar_modelo' && <pre>{p.error}</pre>}
-                            {(p.pasos || []).map(x => <pre key={x.nombre}>{`[${x.nombre}] ${x.ok ? (x.calculo ? x.entendi : x.cifra) : `sin cifra: ${(x.motivos || []).join(' ')}`}`}</pre>)}
+                            {(p.pasos || []).map(x => <pre key={x.nombre}>{`${numeros.has(x.nombre) ? `${numeros.get(x.nombre)} · ` : ''}${x.nombre}: ${x.ok ? (x.calculo ? x.entendi : x.cifra) : `sin cifra: ${(x.motivos || []).join(' ')}`}`}</pre>)}
                             {p.herramienta === 'consultar_modelo' && <pre>{JSON.stringify(p.entrada?.pasos, null, 1)}</pre>}
                         </div>
                     ))}
@@ -772,6 +793,19 @@ body.preguntar-abierto .viewcubeWrapper { right: 359px !important; }
 .preguntar-como div { padding: 4px 0 0 12px; }
 .preguntar-select { width: 100%; height: 28px; border: 1px solid #cccac0; border-radius: 2px; font: inherit; }
 .preguntar-claude-texto { white-space: pre-wrap; }
+.preguntar-claude-texto p { margin: 0 0 8px; }
+.preguntar-claude-texto > :last-child { margin-bottom: 0; }
+.preguntar-claude-texto .preguntar-claude-titulo { font-weight: 600; color: #141413; margin: 12px 0 4px; }
+.preguntar-claude-texto .preguntar-pastilla { white-space: normal; overflow-wrap: anywhere; }
+.preguntar-claude-lista { margin: 0 0 8px; }
+.preguntar-claude-lista > div { display: grid; grid-template-columns: 18px 1fr; margin-bottom: 4px; }
+.preguntar-claude-lista > div > span { color: #72706b; font-variant-numeric: tabular-nums; }
+.preguntar-claude-lista > .preguntar-claude-dentro { margin-left: 18px; }
+.preguntar-cita { color: #72706b; font-size: 12px; white-space: nowrap; cursor: help; }
+.preguntar-claude-texto .preguntar-tabla-caja { margin: 0 0 8px; overflow-x: auto; white-space: normal; }
+.preguntar-tabla-claude th { border-top: none; }
+.preguntar-tabla-claude tbody tr:hover td { background: none; cursor: default; }
+.preguntar-tabla-claude tbody tr:last-child td { border-bottom: none; }
 .preguntar-preparando { padding: 6px 16px; color: #72706b; font-size: 12px; border-top: 1px solid #f1f0e8; }
 .preguntar-caja { position: relative; padding: 10px 16px 14px; border-top: 1px solid #e8e6dc; }
 .preguntar-caja textarea { display: block; width: 100%; box-sizing: border-box; resize: none; min-height: 52px; padding: 8px 40px 8px 10px; border: 1px solid #cccac0;

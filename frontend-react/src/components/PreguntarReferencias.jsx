@@ -270,8 +270,8 @@ export default function PreguntarReferencias({ frente, categorias, columnas, est
  * CLAUDE en este frente (docs/visor/92, migración 56). Solo lo ve el administrador de la obra: el interruptor (apaga al
  * instante, sin tocar Render), el effort, el gasto de hoy y del mes contra sus topes, y las últimas preguntas.
  */
-const usd = n => `${Number(n || 0).toFixed(2).replace('.', ',')} US$`;
-const seg = ms => `${(Number(ms || 0) / 1000).toFixed(1).replace('.', ',')} s`;
+const usd = n => `${Number(n || 0).toFixed(2)} US$`;
+const seg = ms => `${(Number(ms || 0) / 1000).toFixed(1)} s`;
 function ClaudeDelFrente({ claude, cambiar }) {
     const a = claude.ajustes;
     const ESTADO = { respondida: 'respondida', rechazada: 'Claude no respondió', cortada: 'cortada', error: 'error', en_curso: 'sin terminar' };

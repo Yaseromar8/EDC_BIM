@@ -51,7 +51,10 @@ window.fetch = async (u, o = {}) => {
     ] } }] });
     if (c.accion === 'seguir') for (const p of JSON.parse(c.resultados[0].contenido).pasos) cifra[p.nombre] = p.cifra;
     const n = k => /[\d.,]+/.exec(cifra[k])[0];
-    const bien = `Al ${n('pct')} % de los muros le falta la marca: ${n('sin_marca')} de ${n('muros')} [pct].`;
+    // Con la forma de las respuestas de verdad (11-dic): negrita, lista, tabla, emoji y números a la española.
+    const bien = `**Al ${n('pct').replace('.', ',')} % de los muros le falta la marca:** ${n('sin_marca')} de ${n('muros')} [pct] [muros].\n\n`
+        + `| | Muros | % |\n|---|---|---|\n| **Sin marca** | ${n('sin_marca')} | ${n('pct')} % |\n| Sin partida | ${n('sin_partida')} | — |\n\n`
+        + `Conviene saber:\n- 🔴 **Rojo:** sin marca, en la columna «Datos de identidad::Marca» [sin_marca].\n  - Si un muro tiene los dos problemas, lleva el último color.\n- 🟡 **Amarillo:** sin código de partida [sin_partida].\n\n1. Primero, la marca.\n2. Después, la partida.`;
     if (c.accion === 'corregir' && !window.__banco.insistir) return json({ ...comun, estado: 'respondida', texto: bien });
     return json({ ...comun, estado: 'respondida', texto: `${bien} Además hay 4.321 muros repetidos y ningún nivel mal escrito.` });
 };

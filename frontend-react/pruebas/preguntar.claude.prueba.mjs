@@ -61,7 +61,7 @@ const PASOS_PUERTAS = [
         && r.pasos[1].entrada.pasos === PASOS_PUERTAS && r.pasos[1].pasos[1].ok);
     caso('para el visor: aislar el paso con «ver», con sus claves', r.acciones.length === 1 && r.acciones[0].que === 'aislar' && r.acciones[0].claves.length === res2.pasos[1].elementos && r.acciones[0].claves.length > 0);
     caso('el avance se dice', avances[0] === 'Preguntando a Claude…' && avances.some(a => /vuelta 1/.test(a)) && avances.some(a => /escribiendo/.test(a)), avances.join(' / '));
-    caso('etiqueta', etiquetaDeClaude(r) === 'Respondido con Claude · 2 consultas · 0,07 US$ · Claude 9,1 s + fichas 0,5 s · effort medium', etiquetaDeClaude(r));
+    caso('etiqueta', etiquetaDeClaude(r) === 'Respondido con Claude · 2 consultas · 0.07 US$ · Claude 9.1 s + fichas 0.5 s · effort medium', etiquetaDeClaude(r));
 }
 
 {   // Pintar: lo visible lleva los grupos para el visor.

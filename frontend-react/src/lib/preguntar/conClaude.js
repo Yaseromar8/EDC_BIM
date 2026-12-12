@@ -12,7 +12,8 @@
 // módulo, con la lectura de columnas incluida) se dan POR SEPARADO.
 
 import { buscarColumnas, ejecutarPasos, HERRAMIENTAS, resumenDelVocabulario } from './herramienta.js';
-import { comprobar } from './comprobar.js';
+import { comprobar, valoresConocidos } from './comprobar.js';
+import { numerosIguales } from './formato.js';
 import { accionesDeEjecuciones, lecturasDe } from './motor.js';
 import { situacionParaClaude } from './pantalla.js';
 import { normalizar } from './texto.js';
@@ -159,8 +160,8 @@ export async function preguntarAClaude({ pedir, scope, frase, frente, sinLeer = 
         }
         return r;
     };
-    const revisar = texto => comprobar(texto, { pasos: internos, pregunta: frase, vocab: frente.vocab, ctx: frente.ctx, lectura: frente.fuente?.lectura || null,
-        otros: [situacion, resumen, ...pasos.filter(p => p.herramienta === 'buscar_columnas').map(p => p.resumen)] });
+    const otros = () => [situacion, resumen, ...pasos.filter(p => p.herramienta === 'buscar_columnas').map(p => p.resumen)];
+    const revisar = texto => comprobar(texto, { pasos: internos, pregunta: frase, vocab: frente.vocab, ctx: frente.ctx, lectura: frente.fuente?.lectura || null, otros: otros() });
 
     alAvanzar?.('Preguntando a Claude…');
     let r = await seguir(await intentar(pedir, 'POST', RUTA_CLAUDE, { project: scope, accion: 'empezar', frase, contexto }));
@@ -179,8 +180,10 @@ export async function preguntarAClaude({ pedir, scope, frase, frente, sinLeer = 
             } else if (c.ok && c.json?.costo_usd) r = { ok: true, json: { ...antes.json, costo_usd: c.json.costo_usd, ms_claude: c.json.ms_claude, vueltas: c.json.vueltas, consultas: c.json.consultas } };
         }
     }
-    const j = r.json, texto = j.texto || '';
-    const bien = j.estado === 'respondida';
+    const j = r.json, bien = j.estado === 'respondida';
+    // Los números, con el formato del visor; las marcas van por su sitio en el texto, así que se buscan otra vez.
+    const texto = bien ? numerosIguales(j.texto || '', valoresConocidos({ pasos: internos, otros: otros(), pregunta: frase })) : j.texto || '';
+    if (marcas.length && texto !== j.texto) marcas = revisar(texto).marcas;
     const acciones = bien ? accionesDeEjecuciones(ejecuciones) : [];
     const conAcciones = new Set(ejecuciones.flatMap(e => [...e.acciones.keys()]));
     const ultimaCitada = [...citados(texto)].reverse().map(n => previos.claves.get(n)).find(k => k?.length);
@@ -193,10 +196,10 @@ export async function preguntarAClaude({ pedir, scope, frase, frente, sinLeer = 
     };
 }
 
-const seg = ms => `${(ms / 1000).toFixed(1).replace('.', ',')} s`;
-/** «Respondido con Claude · 2 consultas · 0,04 US$ · Claude 8,1 s + fichas 0,9 s» */
+const seg = ms => `${(ms / 1000).toFixed(1)} s`;
+/** «Respondido con Claude · 2 consultas · 0.04 US$ · Claude 8.1 s + fichas 0.9 s» */
 export function etiquetaDeClaude(r) {
-    const costo = r.costoUsd < 0.01 ? '<0,01' : r.costoUsd.toFixed(2).replace('.', ',');
+    const costo = r.costoUsd < 0.01 ? '< 0.01' : r.costoUsd.toFixed(2);
     const quien = { respondida: 'Respondido con Claude', rechazada: 'Claude no respondió', cortada: 'Claude, cortado', error: 'Claude, con error' }[r.estado] || 'Claude';
     return `${quien} · ${r.consultas === 1 ? '1 consulta' : `${r.consultas} consultas`} · ${costo} US$ · Claude ${seg(r.msClaude)} + fichas ${seg(r.msFichas)}`
         + (r.effort ? ` · effort ${r.effort}` : '');

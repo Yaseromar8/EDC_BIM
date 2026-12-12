@@ -109,6 +109,12 @@ function existeEnElFrente(frase, { vocab, ctx }) {
     return nombres.some(esta);
 }
 
+/** Los números que tienen respaldo: los de los pasos que fueron bien, la pregunta y `otros`. */
+export const valoresConocidos = ({ pasos = [], otros = [], pregunta = '' }) => numerosConocidos([
+    ...pasos.filter(p => p.ok).flatMap(p => [p.cifra, p.entendi, ...(p.notas || []), p.elementos, p.valor, ...(p.tablaEntera || p.tabla?.filas || []).flat(), p.tabla?.filasTotales]),
+    pregunta, ...otros,
+].filter(x => x !== undefined && x !== null));
+
 /**
  * Comprueba un texto. `p`:
  *   pasos       los resultados de ejecutarPasos de todas las vueltas: [{ nombre, ok, cifra, notas, elementos, valor, filtros, tablaEntera? }]
@@ -118,10 +124,7 @@ function existeEnElFrente(frase, { vocab, ctx }) {
  */
 export function comprobar(texto, { pasos = [], otros = [], pregunta = '', vocab = null, ctx = null, lectura = null } = {}) {
     const bien = pasos.filter(p => p.ok);
-    const conocidos = numerosConocidos([
-        ...bien.flatMap(p => [p.cifra, p.entendi, ...(p.notas || []), p.elementos, p.valor, ...(p.tablaEntera || p.tabla?.filas || []).flat(), p.tabla?.filasTotales]),
-        pregunta, ...otros,
-    ].filter(x => x !== undefined && x !== null));
+    const conocidos = valoresConocidos({ pasos, otros, pregunta });
     const marcas = [];
     for (const c of cantidadesDe(texto)) {
         if (!lecturasDe(c.escrito).some(x => casa(x, conocidos))) marcas.push({ ...c, tipo: 'cifra', motivo: `«${c.escrito}» no sale de ninguna consulta.` });

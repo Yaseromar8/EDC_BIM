@@ -152,6 +152,15 @@ banco con la ficha que pidió Claude:
 - pocos ya no se escribe «0 %», sino «< 0.1 %»;
 - `agrupar: "disciplina"`, sin lista, se acepta: rechazarlo le costó una vuelta.
 
+## Lo aplazado (11-dic, hecho en local; solo visor)
+
+- **Formato del panel** (`lib/preguntar/formato.js`): lo que escribe Claude se enseña con negrita, listas y tablas, sin `**`
+  ni `|` ni emojis. Cada `[paso]` es un número pequeño, el mismo que en «Cómo lo calculé»; al pasar por encima, su cifra.
+- **Mismo formato de números:** el de las fichas y la Planilla (1,234.5), también en costos y segundos. Un número sin
+  separador no se toca (puede ser un año o un id de Revit), y si «1.234» no se sabe qué es, se deja.
+- **Los 13 s de lo seleccionado:** ya no ocurren. En producción, la primera vez por modelo tarda 1,0–1,9 s (4 modelos de 8.897
+  a 41.944 elementos, leídos del servidor) y después menos de 1 s. No hizo falta cambiar nada.
+
 ## Falta
-1. OK del dueño para publicar la corrección de la 7 (solo el visor).
-2. Aplazado por el dueño: el formato del panel (se ven `**` y tablas con `|`) y el mismo formato de números.
+1. Publicar esto y la corrección de la 7 en un solo despliegue del visor.
+2. Repetir la 7 con Claude (hasta 0,10 US$).
