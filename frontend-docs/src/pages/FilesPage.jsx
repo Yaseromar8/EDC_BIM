@@ -1719,7 +1719,11 @@ export default function FilesPage({ project, user, onBack, onLogout, onBackToHub
         onChange={(e) => {
           const fichero = e.target.files && e.target.files[0];
           e.target.value = '';
-          if (fichero && versionPara.current) fe.subirNuevaVersion(versionPara.current, fichero);
+          if (fichero && versionPara.current) {
+            // Pedida desde el lector (documento incompleto): se cierra, para ver la subida.
+            if (fe.activeFile && fe.activeFile.id === versionPara.current.id) fe.cerrarDocumento();
+            fe.subirNuevaVersion(versionPara.current, fichero);
+          }
           versionPara.current = null;
         }} />
 
@@ -1745,6 +1749,7 @@ export default function FilesPage({ project, user, onBack, onLogout, onBackToHub
           viewedVersionInfo={fe.viewedVersionInfo} setViewedVersionInfo={fe.verVersion}
           showVersions={fe.showVersions} setShowVersions={fe.setShowVersions} isAdmin={isAdmin} esEntityAdmin={esEntityAdmin}
           onPromote={vh.handlePromote} API={API}
+          onNuevaVersion={fe.puedeEditarAqui && !fe.isTrashMode && !fe.activeFile.enlace ? () => pedirNuevaVersion(fe.activeFile) : null}
           // ‹ › y la tira siguen a lo que se mira: la vista abierta o la carpeta.
           hermanos={grupoActivo && juegoDelGrupo?.grupo === grupoActivo.id
             ? hermanosDelLector({ archivos: juegoDelGrupo.archivos })

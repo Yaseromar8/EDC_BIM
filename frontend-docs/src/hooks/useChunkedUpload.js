@@ -12,6 +12,7 @@ import { useState, useCallback, useRef } from 'react';
 import { apiFetch } from '../utils/apiFetch';
 import { rememberRecentPdf } from '../utils/recentPdfCache';
 import { uploadAccParts } from '../utils/accParallelUpload';
+import { defectoDelPdf, TEXTO_DEL_DEFECTO } from '../utils/pdfCompleto';
 
 const MAX_CONCURRENT = 3;
 const MAX_RETRIES = 3;
@@ -51,6 +52,7 @@ function putChunkWithProgress({ sessionUri, chunk, contentRange, contentType, on
  *   completed  → file_node created, done
  *   paused     → connection lost, waiting to retry
  *   error      → permanent failure
+ *   detenido   → PDF cortado: no se envía hasta que se elija de nuevo o se diga «subir de todos modos»
  */
 
 export function useChunkedUpload(api, projectPrefix, user, options = {}) {
@@ -349,12 +351,25 @@ export function useChunkedUpload(api, projectPrefix, user, options = {}) {
   // PUBLIC API
   // ═══════════════════════════════════════════════════════════
 
-  /** Add files to upload queue and start processing */
-  const addFiles = useCallback((fileList, folderPath) => {
+  /** A la cola, pero un PDF cortado se queda detenido con su motivo (docs/archivos/37). */
+  const revisarYEncolar = useCallback(async (item) => {
+    const defecto = await defectoDelPdf(item.file);
+    if (cancelledIdsRef.current.has(item.id)) return;
+    if (defecto) {
+      updateUpload(item.id, { status: 'detenido', defecto, statusText: TEXTO_DEL_DEFECTO[defecto] });
+      return;
+    }
+    queueRef.current.push(item);
+    processQueue();
+  }, [processQueue, updateUpload]);
+
+  /** Add files to upload queue and start processing. `nombreFijo`: es la versión nueva de un documento y lleva su nombre. */
+  const addFiles = useCallback((fileList, folderPath, { nombreFijo = false } = {}) => {
     const newItems = Array.from(fileList).map(file => ({
       id: `upload_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       file,
       folderPath,
+      nombreFijo,
       filename: file.name,
       sizeBytes: file.size,
       mimeType: file.type || 'application/octet-stream',
@@ -370,13 +385,31 @@ export function useChunkedUpload(api, projectPrefix, user, options = {}) {
     }));
 
     setUploads(prev => [...newItems, ...prev]);
-    queueRef.current.push(...newItems);
-    
-    // Trigger processing (respects MAX_CONCURRENT)
-    setTimeout(() => processQueue(), 0);
+    newItems.forEach(revisarYEncolar);          // respeta MAX_CONCURRENT
 
     return newItems.map(i => i.id);
-  }, [processQueue]);
+  }, [revisarYEncolar]);
+
+  /** Un detenido: subirlo tal cual, o cambiarlo por el que se acaba de elegir. */
+  const subirDeTodosModos = useCallback((itemId) => {
+    const item = uploads.find(u => u.id === itemId);
+    if (item?.status !== 'detenido') return;
+    updateUpload(itemId, { status: 'queued', statusText: 'En cola...', defecto: null });
+    queueRef.current.push(item);
+    processQueue();
+  }, [uploads, updateUpload, processQueue]);
+
+  const elegirDeNuevo = useCallback((itemId, file) => {
+    const item = uploads.find(u => u.id === itemId);
+    if (item?.status !== 'detenido' || !file) return;
+    const elegido = item.nombreFijo ? new File([file], item.filename, { type: file.type, lastModified: file.lastModified }) : file;
+    const nuevo = {
+      ...item, file: elegido, filename: elegido.name, sizeBytes: elegido.size,
+      mimeType: elegido.type || 'application/octet-stream', status: 'queued', statusText: 'En cola...', defecto: null,
+    };
+    updateUpload(itemId, nuevo);
+    revisarYEncolar(nuevo);
+  }, [uploads, updateUpload, revisarYEncolar]);
 
   /** Cancel a specific upload */
   const cancelUpload = useCallback(async (itemId) => {
@@ -488,7 +521,7 @@ export function useChunkedUpload(api, projectPrefix, user, options = {}) {
   /** Remove completed/error uploads from the list */
   const clearCompleted = useCallback(() => {
     setUploads(prev => prev.filter(u => 
-      u.status !== 'completed' && u.status !== 'error' && u.status !== 'cancelled'
+      u.status !== 'completed' && u.status !== 'error' && u.status !== 'cancelled' && u.status !== 'detenido'
     ));
   }, []);
 
@@ -503,6 +536,8 @@ export function useChunkedUpload(api, projectPrefix, user, options = {}) {
   return {
     uploads,
     addFiles,
+    subirDeTodosModos,
+    elegirDeNuevo,
     cancelUpload,
     cancelAll,
     resumeUpload,

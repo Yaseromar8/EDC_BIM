@@ -69,6 +69,7 @@
 .sub-resumen__cuenta .es-ok { color: #64744e; }
 .sub-resumen__cuenta .es-curso { color: #507294; }
 .sub-resumen__cuenta .es-error { color: #b93535; }
+.sub-resumen__cuenta .es-aviso { color: #734500; }
 
 /* Filas */
 .sub-lista { list-style: none; margin: 0; padding: 0; }
@@ -85,6 +86,13 @@
 .sub-fila__estado.es-error { color: #b93535; }
 .sub-fila__estado.es-aviso { color: #734500; }
 .sub-fila__estado.es-tenue { color: #b0aea5; }
+/* Un PDF cortado: no se subió (docs/archivos/37) */
+.sub-fila.es-detenida:not(.es-compacta) { align-items: start; padding: 12px 10px; background: #f6efe2; border-radius: 6px; border-top-color: transparent; }
+.sub-fila.es-detenida:not(.es-compacta) .sub-fila__estado { align-items: flex-start; font-size: 13px; line-height: 1.45; }
+.sub-fila.es-detenida .sub-fila__estado svg { flex: none; }
+.sub-fila.es-detenida:not(.es-compacta) .sub-fila__estado svg { margin-top: 3px; }
+.sub-fila__decidir { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.sub-fila__no { font-size: 13px; font-weight: 500; color: #734500; white-space: nowrap; }
 .sub-fila__peso { font-family: var(--a-font-mono); font-size: 12px; color: #72706b; text-align: right; min-width: 64px; }
 .sub-fila__accion { display: flex; align-items: center; justify-content: flex-end; min-width: 28px; }
 .sub-fila.es-compacta { gap: 10px; padding: 8px 14px; }
@@ -107,6 +115,7 @@
 .sub-bandeja__senal.es-curso { background: #ecf0f1; }
 .sub-bandeja__senal.es-ok { background: #e0e3d7; color: #64744e; }
 .sub-bandeja__senal.es-error { background: #fbebeb; color: #b93535; }
+.sub-bandeja__senal.es-aviso { background: #f6efe2; color: #734500; }
 .sub-bandeja__tit { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .sub-bandeja__tit b { font-size: 14px; font-weight: 600; }
 .sub-bandeja__tit small { display: flex; align-items: center; gap: 4px; font-size: 12px; color: #72706b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

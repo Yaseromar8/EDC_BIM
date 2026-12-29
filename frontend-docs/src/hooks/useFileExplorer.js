@@ -1072,7 +1072,7 @@ export function useFileExplorer(project, user) {
     const carpeta = ruta.includes('/') ? ruta.slice(0, ruta.lastIndexOf('/') + 1) : currentPath;
     const conSuNombre = new File([fichero], item.name, { type: fichero.type, lastModified: fichero.lastModified });
     setShowUploadModal(true);
-    chunkedUpload.addFiles([conSuNombre], carpeta);
+    chunkedUpload.addFiles([conSuNombre], carpeta, { nombreFijo: true });
   };
 
   const openUploadedFile = (item) => {

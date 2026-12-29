@@ -50,7 +50,7 @@ function uploadStatusLabel(item, formatSize) {
 function tonoDe(item) {
   if (item.status === 'completed') return 'ok';
   if (item.status === 'error') return 'error';
-  if (item.status === 'paused') return 'aviso';
+  if (item.status === 'paused' || item.status === 'detenido') return 'aviso';
   if (item.status === 'cancelled') return 'tenue';
   return 'curso';
 }
@@ -73,23 +73,41 @@ const IcoMas = () => <Ico size={15}><path d="M12 5v14M5 12h14" /></Ico>;
 const IcoAviso = () => <Ico size={14}><path d="M12 7v6" /><path d="M12 17h.01" /></Ico>;
 
 function resumenDe(uploads) {
-  const r = { total: uploads.length, listos: 0, curso: 0, errores: 0, bytes: 0 };
+  const r = { total: uploads.length, listos: 0, curso: 0, errores: 0, detenidos: 0, bytes: 0 };
   for (const u of uploads) {
     r.bytes += u.sizeBytes || 0;
     if (u.status === 'completed') r.listos += 1;
     else if (u.status === 'error') r.errores += 1;
+    else if (u.status === 'detenido') r.detenidos += 1;
     else if (u.status !== 'cancelled') r.curso += 1;
   }
   return r;
 }
 
 const archivos = (n) => (n === 1 ? '1 archivo' : `${n} archivos`);
+const detenidos = (n) => (n === 1 ? '1 detenido' : `${n} detenidos`);
 
-function FilaDeSubida({ item, formatSize, compacta, onCancelar, onAbrir }) {
+/** Un PDF que se detuvo por estar cortado: elegirlo otra vez, o subirlo igual (docs/archivos/37). */
+function AccionesDeDetenido({ item, onElegir, onSubirIgual }) {
+  const entrada = React.useRef(null);
+  return (
+    <span className="sub-fila__decidir">
+      <button type="button" className="sub-btn sub-btn--peq" onClick={() => entrada.current?.click()}>Elegir de nuevo</button>
+      {/* Vacío o ilegible: no hay nada que subir. */}
+      {item.defecto === 'cortado' && (
+        <button type="button" className="sub-btn sub-btn--peq" onClick={() => onSubirIgual(item.id)}>Subir de todos modos</button>
+      )}
+      <input ref={entrada} type="file" accept="application/pdf,.pdf" hidden aria-label={`Elegir de nuevo ${item.filename}`}
+        onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onElegir(item.id, f); }} />
+    </span>
+  );
+}
+
+function FilaDeSubida({ item, formatSize, compacta, onCancelar, onAbrir, onElegir, onSubirIgual }) {
   const tono = tonoDe(item);
   const activa = hayActividad(item);
   return (
-    <li className={`sub-fila${compacta ? ' es-compacta' : ''}`}>
+    <li className={`sub-fila${compacta ? ' es-compacta' : ''}${item.status === 'detenido' ? ' es-detenida' : ''}`}>
       <span className="sub-fila__ico">{renderFileIconSop(item.filename, compacta ? 24 : 28)}</span>
       <span className="sub-fila__info">
         <span className="sub-fila__nombre" title={item.filename}>{item.filename}</span>
@@ -103,12 +121,17 @@ function FilaDeSubida({ item, formatSize, compacta, onCancelar, onAbrir }) {
           } : {})}>
           {activa && <Girador tam={compacta ? 9 : 10} />}
           {tono === 'ok' && <IcoHecho size={13} />}
+          {item.status === 'detenido' && <IcoAviso />}
           {/* En la bandeja, «Subido» a secas: la fecha completa partía la línea. */}
-          <span>{compacta && item.status === 'completed' ? 'Subido' : uploadStatusLabel(item, formatSize)}</span>
+          <span>{compacta && item.status === 'completed' ? 'Subido'
+            : compacta && item.status === 'detenido' ? 'No se subió. Ampliar'
+              : uploadStatusLabel(item, formatSize)}</span>
         </span>
+        {item.status === 'detenido' && !compacta && <AccionesDeDetenido item={item} onElegir={onElegir} onSubirIgual={onSubirIgual} />}
       </span>
       <span className="sub-fila__peso">{formatSize(item.sizeBytes || 0)}</span>
       <span className="sub-fila__accion">
+        {item.status === 'detenido' && !compacta && <span className="sub-fila__no">No se subió</span>}
         {item.status === 'completed' && item.nodeId && onAbrir && !compacta && (
           <button type="button" className="sub-btn sub-btn--peq" onClick={() => onAbrir(item)}>Abrir</button>
         )}
@@ -163,12 +186,15 @@ export default function UploadModal({
   if (sopMinimized) {
     const titulo = r.curso
       ? `Subiendo · ${r.listos} de ${r.total} listos`
-      : r.errores ? `${r.listos} subidos · ${r.errores} con error` : `${archivos(r.total)} subidos`;
+      : r.errores || r.detenidos
+        ? [`${r.listos} subidos`, r.errores && `${r.errores} con error`, r.detenidos && detenidos(r.detenidos)].filter(Boolean).join(' · ')
+        : `${archivos(r.total)} subidos`;
+    const senal = r.curso ? 'curso' : r.errores ? 'error' : r.detenidos ? 'aviso' : 'ok';
     return (
       <section className="sub-bandeja" aria-label="Subida de archivos">
         <header className="sub-bandeja__cab">
-          <span className={`sub-bandeja__senal es-${r.curso ? 'curso' : r.errores ? 'error' : 'ok'}`}>
-            {r.curso ? <Girador tam={12} /> : r.errores ? <IcoAviso /> : <IcoHecho size={14} />}
+          <span className={`sub-bandeja__senal es-${senal}`}>
+            {r.curso ? <Girador tam={12} /> : senal === 'ok' ? <IcoHecho size={14} /> : <IcoAviso />}
           </span>
           <span className="sub-bandeja__tit">
             <b>{titulo}</b>
@@ -242,11 +268,13 @@ export default function UploadModal({
                   <span className="es-ok">{r.listos} subidos</span>
                   {r.curso > 0 && <span className="es-curso">{r.curso} en curso</span>}
                   {r.errores > 0 && <span className="es-error">{r.errores} con error</span>}
+                  {r.detenidos > 0 && <span className="es-aviso">{detenidos(r.detenidos)}</span>}
                 </span>
               </div>
               <ul className="sub-lista">
                 {uploads.map(item => (
-                  <FilaDeSubida key={item.id} item={item} formatSize={formatSize} onCancelar={cancelar} onAbrir={onOpenUploaded} />
+                  <FilaDeSubida key={item.id} item={item} formatSize={formatSize} onCancelar={cancelar} onAbrir={onOpenUploaded}
+                    onElegir={chunkedUpload.elegirDeNuevo} onSubirIgual={chunkedUpload.subirDeTodosModos} />
                 ))}
               </ul>
             </>

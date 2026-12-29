@@ -168,9 +168,11 @@ function Banco() {
       subida.addFiles([f], 'banco/01_COSTOS/');
       return nombre;
     };
+    // Con bytes de verdad, para la revisión de PDF cortados (docs/archivos/37).
+    window.__subirTexto = (archivos, op) => subida.addFiles(archivos.map(([n, t]) => new File([t], n, { type: 'application/pdf' })), 'banco/01_COSTOS/', op);
     window.__estadoSubidas = () => subida.uploads.map(u => ({
       id: u.id, estado: u.status, pct: u.progress, texto: u.statusText,
-      bytes: u.bytesUploaded, total: u.sizeBytes, needsFile: !!u.needsFile,
+      bytes: u.bytesUploaded, total: u.sizeBytes, needsFile: !!u.needsFile, nombre: u.filename,
     }));
     window.__cancelar = (id) => subida.cancelUpload(id);
     // Una sesión de una visita anterior: el motor la deja en `paused` con

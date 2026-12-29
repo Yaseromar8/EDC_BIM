@@ -57,6 +57,7 @@ export default function DocumentViewer({
   isAdmin = false,
   esEntityAdmin = false,
   onPromote = null,
+  onNuevaVersion = null,
   
   API,
   onClose,
@@ -948,7 +949,7 @@ export default function DocumentViewer({
                 activo: sustentoAbierto,
                 onClick: () => { setSustentoAbierto(a => !a); setDibujandoZona(false); setZonaBorrador(null); },
               }] : []}
-              nombreDelJuego={nombreDelJuego}
+              nombreDelJuego={nombreDelJuego} onNuevaVersion={isShared ? null : onNuevaVersion}
               sobreLaHoja={({ pagina }) => (
                 <>
                   {sello && <SelloSustituida sello={sello} enLaHoja />}

@@ -14,6 +14,7 @@ import { tiraEstaAbierta, recordarTira } from '../utils/tiraDocumentos';
 import { urlsDeMiniaturas, urlDeVistaPrevia } from '../utils/colaMiniaturas';
 import { ventanasDeLaHoja } from '../utils/ventanasDelPdf';
 import { ventanasConEscala } from '../utils/escalasDelPlano';
+import { urlDePdfCortado } from '../utils/pdfCompleto';
 import { planDeVecinas } from '../utils/vecinasDelLector';
 import { tallerDe, hojasQueAdelantar, registroVigente, soloLoQueCae, pincel, ANCHO_DE_MINIATURA } from '../utils/tallerDeHojas';
 import { aplanarIndice, modoDelDocumento } from '../utils/lectorDePlanos';
@@ -511,7 +512,9 @@ export default function PDFViewer({ url, preparando = false,
   accionesDelCajetin = null, extrasDelEstuche = [], nombreDelJuego = '',
   // LA VISTA DE APERTURA de la carpeta desde la que se abre (docs/archivos/28): {vista, listo}. `capturarVistaRef`
   // recibe la función que devuelve la vista que se mira (hoja, zoom y centro), para fijarla.
-  vistaDeApertura = null, capturarVistaRef = null }) {
+  vistaDeApertura = null, capturarVistaRef = null,
+  // Subir la versión entera desde el aviso de «incompleto». null = quien mira no puede.
+  onNuevaVersion = null }) {
   const viewerRef = useRef(null); // Para Fullscreen
   const canvasRef = useRef(null);
   const wrapRef = useRef(null); // Envuelve canvas + overlay de herramientas
@@ -831,6 +834,7 @@ export default function PDFViewer({ url, preparando = false,
   const [loading, setLoading] = useState(true);
   const [progress, setProgress] = useState(0); // % de descarga del documento
   const [error, setError] = useState(null);
+  const [cortado, setCortado] = useState(false);     // no abre porque al archivo le falta el final (docs/archivos/37)
   const [showSidebar, setShowSidebar] = useState(false);
   // EL ÍNDICE DEL DOCUMENTO (LDA-1 D2): los marcadores del PDF; y la forma de la primera hoja
   // (apaisada = plano, si el código no lo dice). Se leen una vez por documento abierto.
@@ -1254,6 +1258,9 @@ export default function PDFViewer({ url, preparando = false,
       } catch (err) {
         if (cancelled) return;
         console.error('[PDFViewer] Error loading PDF:', err);
+        const leFaltaElFinal = err?.name === 'InvalidPDFException' && await urlDePdfCortado(url);
+        if (cancelled) return;
+        setCortado(leFaltaElFinal);
         setError(err.message || 'No se pudo cargar el PDF');
         setLoading(false);
       }
@@ -2617,6 +2624,28 @@ export default function PDFViewer({ url, preparando = false,
   // espera dentro, sobre la hoja. Una sola pantalla de principio a fin, y
   // cuando termina, el plano aparece donde ya estaba mirando.
 
+  if (error && cortado) {
+    const hayOtraVigente = !!versionDeLasMarcas && !!versionVigente && String(versionDeLasMarcas.id) !== String(versionVigente.id);
+    return (
+      <div style={styles.center} role="alert">
+        <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#734500" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M12 4 2.8 20h18.4z" /><path d="M12 10v4.5" /><path d="M12 17.2h.01" />
+        </svg>
+        <div style={{ fontSize: 16, fontWeight: 600, color: '#141413', marginTop: 12 }}>Este archivo está incompleto</div>
+        <div style={{ fontSize: 14, color: '#72706b', marginTop: 4, maxWidth: 420, textAlign: 'center' }}>
+          Le falta el final: se subió antes de terminar de generarse. {hayOtraVigente ? 'Hay una versión más nueva.'
+            : onNuevaVersion ? 'Sube el archivo completo como nueva versión.' : 'Hay que subir el archivo completo como nueva versión.'}
+        </div>
+        <div className="pdf-error-actions">
+          {hayOtraVigente ? onIrAVersion && <button type="button" onClick={() => onIrAVersion(versionVigente.id)} style={styles.downloadBtn}>Ver la vigente</button>
+            : onNuevaVersion && <button type="button" onClick={onNuevaVersion} style={styles.downloadBtn}>Subir nueva versión</button>}
+          <a href={url} target="_blank" rel="noopener noreferrer" style={styles.downloadBtn}>Descargar archivo</a>
+          {onClose && <button type="button" onClick={onClose} style={styles.downloadBtn}>Cerrar</button>}
+        </div>
+      </div>
+    );
+  }
+
   if (error) {
     return (
       <div style={styles.center} role="alert">
@@ -2631,6 +2660,7 @@ export default function PDFViewer({ url, preparando = false,
         <div className="pdf-error-actions">
           <button type="button" onClick={() => setRetryNonce(n => n + 1)} style={styles.downloadBtn}>Reintentar</button>
           <a href={url} target="_blank" rel="noopener noreferrer" style={styles.downloadBtn}>Descargar archivo</a>
+          {onClose && <button type="button" onClick={onClose} style={styles.downloadBtn}>Cerrar</button>}
         </div>
       </div>
     );
