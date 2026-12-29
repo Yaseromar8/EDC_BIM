@@ -18,6 +18,7 @@
  */
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Toaster } from 'react-hot-toast';
 import PDFViewer from './components/PDFViewer';
 import './index.css';
 
@@ -309,4 +310,4 @@ window.fetch = (entrada, opciones) => {
   return fetchReal(entrada, opciones);
 };
 
-createRoot(document.getElementById('raiz')).render(<Banco />);
+createRoot(document.getElementById('raiz')).render(<><Banco /><Toaster /></>);

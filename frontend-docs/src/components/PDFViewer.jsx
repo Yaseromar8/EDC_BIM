@@ -12,6 +12,8 @@ import { API } from '../utils/helpers';
 import { apiFetch } from '../utils/apiFetch';
 import { tiraEstaAbierta, recordarTira } from '../utils/tiraDocumentos';
 import { urlsDeMiniaturas, urlDeVistaPrevia } from '../utils/colaMiniaturas';
+import { ventanasDeLaHoja } from '../utils/ventanasDelPdf';
+import { ventanasConEscala } from '../utils/escalasDelPlano';
 import { planDeVecinas } from '../utils/vecinasDelLector';
 import { tallerDe, hojasQueAdelantar, registroVigente, soloLoQueCae, pincel, ANCHO_DE_MINIATURA } from '../utils/tallerDeHojas';
 import { aplanarIndice, modoDelDocumento } from '../utils/lectorDePlanos';
@@ -1084,6 +1086,11 @@ export default function PDFViewer({ url, preparando = false,
   const [pedidoDesde, setPedidoDesde] = useState(0);
   useEffect(() => { setPedidoDesde(docNonceRef.current); }, [fileName, url]);
   const documentoAbierto = docNonce > pedidoDesde;
+  // Las escalas que trae el PDF, para medir cada dibujo con la suya (docs/archivos/36). Otra función por documento.
+  const leerEscalas = useMemo(() => (documentoAbierto && docNonce ? async (pagina) => {
+    const pdf = pdfDocRef.current, [crudas, hoja] = await Promise.all([ventanasDeLaHoja(pdf, pagina), pdf.getPage(pagina)]);
+    return ventanasConEscala(crudas, hoja.view);
+  } : null), [documentoAbierto, docNonce]);
 
   // ── LECTURA SEGUIDA (docs/archivos/33) ────────────────────────────────────
   //
@@ -2898,7 +2905,7 @@ export default function PDFViewer({ url, preparando = false,
                     versionDeLasMarcas={versionDeLasMarcas} versionVigente={versionVigente} onIrAVersion={onIrAVersion}
                     seleccion={seleccion} despachar={despachar} onIrAPagina={goToPage}
                     onObservacionesDelPlano={setObsDelPlano} nombreDelDocumento={fileName}
-                    alTenerDatos={setDatosDeMarcas} enCursoRef={enCursoRef} />
+                    alTenerDatos={setDatosDeMarcas} enCursoRef={enCursoRef} leerEscalas={leerEscalas} />
                 )}
               </div>
             </div>

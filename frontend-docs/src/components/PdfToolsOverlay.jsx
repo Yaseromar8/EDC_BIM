@@ -6,6 +6,9 @@ import toast from 'react-hot-toast';
 import { API } from '../utils/helpers';
 import { createPortal } from 'react-dom';
 import { apiFetch } from '../utils/apiFetch';
+import { ventanaDe, cabeEn, escalaParaGuardar, escalaDeLaMarca, medidaDelPlano, sigueEnSuDibujo, largoReal, areaReal, totales, escalasDistintas, textoDeEscala } from '../utils/escalasDelPlano';
+import useEscalasDelPlano from '../hooks/useEscalasDelPlano';
+import { RecuadrosDeEscala, BarraDeEscala } from './EscalaDelPlano';
 import { useMarcoDelLector } from '../utils/contextoDelLector';
 import { PanelDeMarca, DialogoDeSello } from './MarcaConEnlace';
 import BarraDeMarca from './BarraDeMarca';
@@ -155,7 +158,9 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
                                          // LECTURA SEGUIDA (docs/archivos/33): `alTenerDatos` cuenta lo que hay en todas las
                                          // páginas; con `datos` esta capa solo pinta las de una página vecina, sin pedir ni
                                          // tocar nada. `enCursoRef` dice si hay algo a medias en la hoja.
-                                         datos = null, alTenerDatos = null, enCursoRef = null }) {
+                                         datos = null, alTenerDatos = null, enCursoRef = null,
+                                         // `leerEscalas(pagina)`: las que trae el PDF (docs/archivos/36). null = aún no está abierto.
+                                         leerEscalas = null }) {
   const [propias, setMarkups] = useState([]);          // todos los del documento
   const markups = datos?.markups || propias;
   const [calibracionesPropias, setCalibrations] = useState({}); // { page: {units_per_pdf, display_unit} }
@@ -209,7 +214,30 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   // LA ESCALA VA DENTRO DE MEDIR Y ÁREA: sin escala en esta página (o al pedir «Cambiar»), los dos primeros
   // clics fijan la escala y después se mide en metros. No hay un botón «Escala» aparte.
   const midiendo = tool === 'measure' || tool === 'area';
-  const faltaEscala = midiendo && (!cal || recalibrar);
+  // CADA DIBUJO CON SU ESCALA, la que trae el PDF (29-dic-2026, docs/archivos/36). La fijada a mano queda para los planos que no
+  // la traen y para cuando no sirva: se elige por hoja.
+  // También hacen falta si hay medidas hechas así: para no dejar que una se mueva a otro dibujo.
+  const ventanas = useEscalasDelPlano(leerEscalas, page, midiendo || markups.some(m => m.page === page && medidaDelPlano(m)));
+  const estaHoja = `${nodeId}:${versionId || ''}:${page}`;
+  const [aMano, setAMano] = useState(() => new Set());        // hojas donde se prefirió la fijada a mano
+  const [alturas, setAlturas] = useState({});                 // { hoja:ventana: veces } en los perfiles
+  const [ventanaBajo, setVentanaBajo] = useState(null);       // el dibujo bajo el puntero
+  const [avisoEscala, setAvisoEscala] = useState(null);       // 'fuera' | 'cruza'
+  const planoConEscala = !!ventanas?.some(v => v.porPunto);
+  const leyendoEscala = midiendo && !ventanas && !aMano.has(estaHoja);
+  const conPlano = midiendo && planoConEscala && !aMano.has(estaHoja);
+  const faltaEscala = midiendo && !conPlano && !leyendoEscala && (!cal || recalibrar);
+  // En una medida a medias manda el dibujo donde empezó.
+  const ventanaDelTrazo = conPlano && draft?.points && draft.kind === tool ? ventanaDe(draft.points[0], ventanas) : null;
+  const ventanaActiva = conPlano ? ventanaDelTrazo || (ventanas.includes(ventanaBajo) ? ventanaBajo : null) : null;
+  const claveDeAlturas = (v) => `${estaHoja}:${ventanas?.indexOf(v)}`;
+  // Cuál de los ejes del PDF es el vertical, tal como se ve la hoja.
+  const ejeVertical = vp && Math.abs(vp.transform[1]) > Math.abs(vp.transform[3]) ? 'x' : 'y';
+  const escalaDeTrazo = (puntos) => {
+    if (!conPlano) return cal && !leyendoEscala ? { units_per_pdf: cal.units_per_pdf, display_unit: cal.display_unit, origen: 'mano' } : null;
+    const v = ventanaDe(puntos[0], ventanas);
+    return escalaParaGuardar(v, alturas[claveDeAlturas(v)] || 1, ejeVertical);
+  };
 
   // ── Cargar markups + calibraciones del documento ──
   // Qué queda elegido al cambiar de documento o de versión lo decide el lector («documento»); una recarga tras un acto
@@ -390,6 +418,10 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   const guardarArrastre = (a) => {
     if (!a.movido) return;
     if (a.geo.w != null && (a.geo.w < 2 || a.geo.h < 2)) return;   // una caja aplastada no se guarda
+    if (!sigueEnSuDibujo(markups.find(x => x.id === a.id), a.geo.points, ventanas)) {
+      toast.error('Esa medida es de otro dibujo, con otra escala. Mídela de nuevo ahí.');
+      return;
+    }
     setMarkups(prev => prev.map(x => (x.id === a.id ? { ...x, geometry: a.geo } : x)));
     apiFetch(`${API}/api/pdf/markups/${a.id}`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ geometria: a.geo }),
@@ -464,6 +496,17 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
     }
     if (tool === 'measure' || tool === 'area' || tool === 'calibrate') {
       const modo = faltaEscala ? 'calibrate' : tool;
+      if (modo !== 'calibrate' && tool !== 'calibrate') {
+        if (leyendoEscala) return;
+        if (conPlano) {
+          const primero = draftRef.current?.kind === modo ? draftRef.current.points?.[0] : null;
+          const v = ventanaDe(primero || p, ventanas);
+          const mal = !v?.porPunto ? 'fuera' : primero && !cabeEn(v, p, ventanas) ? 'cruza' : null;
+          setAvisoEscala(mal);
+          setVentanaBajo(v);
+          if (mal) return;
+        }
+      }
       setDraft(prev => {
         const pts = prev?.kind === modo && prev?.points ? [...prev.points, p] : [p];
         if (modo === 'calibrate' && pts.length === 2) { setCalibAsk({ p1: pts[0], p2: pts[1] }); return null; }
@@ -492,8 +535,14 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
 
   const onPointerMove = (e) => {
     const d = draftRef.current;
-    if (!d || !vp) return;
+    if (!vp || (!d && !conPlano)) return;
     const p = toPdf(e);
+    if (conPlano && !d) {
+      const v = ventanaDe(p, ventanas);
+      if (v !== ventanaBajo) { setVentanaBajo(v); setAvisoEscala(null); }
+      return;
+    }
+    if (avisoEscala && cabeEn(ventanaDelTrazo, p, ventanas)) setAvisoEscala(null);
     if (d.dragging) {
       setDraft(prev => prev && ({ ...prev, end: p, points: prev.kind === 'pen' ? [...prev.points, p] : prev.points }));
     } else if (d.points) {
@@ -518,8 +567,12 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
     e.preventDefault(); e.stopPropagation();
     const pts = d.points;
     setDraft(null);
-    if (d.kind === 'measure' && pts.length >= 2) saveMarkup('measure', { points: pts });
-    if (d.kind === 'area' && pts.length >= 3) saveMarkup('area', { points: pts });
+    // CADA MEDIDA GUARDA SU ESCALA: cambiar después la de la hoja no cambia lo que ya se midió.
+    if ((d.kind === 'measure' && pts.length >= 2) || (d.kind === 'area' && pts.length >= 3)) {
+      const escala = escalaDeTrazo(pts);
+      setAvisoEscala(null);
+      saveMarkup(d.kind, { points: pts }, null, escala ? { escala } : {});
+    }
     // La nube poligonal es una NUBE: se guarda como tal, con sus vértices (sin el último clic repetido del doble).
     if (d.kind === 'cloudpoly') {
       const limpios = pts.filter((q, i) => i === 0 || dist2d(q, pts[i - 1]) > 1);
@@ -540,14 +593,8 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   }, [setTool]);
 
   // ── Etiquetas con escala ──
-  const lenLabel = (pts) => {
-    const u = polyLength(pts);
-    return cal ? `${fmt(u * cal.units_per_pdf)} ${cal.display_unit}` : `${fmt(u)} pt (sin escala)`;
-  };
-  const areaLabel = (pts) => {
-    const a = polyArea(pts);
-    return cal ? `${fmt(a * cal.units_per_pdf * cal.units_per_pdf)} ${cal.display_unit}²` : `${fmt(a)} pt² (sin escala)`;
-  };
+  const lenLabel = (pts, e) => (e ? `${fmt(largoReal(pts, e))} ${e.display_unit}` : `${fmt(polyLength(pts))} pt (sin escala)`);
+  const areaLabel = (pts, e) => (e ? `${fmt(areaReal(pts, e))} ${e.display_unit}²` : `${fmt(polyArea(pts))} pt² (sin escala)`);
 
   // El panel del plano no depende de la hoja: se abre aunque el PDF siga dibujándose.
   const panelPlano = seleccion.panel ? (
@@ -686,7 +733,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
             : <polyline points={pts.map(p => p.join(',')).join(' ')} {...common} strokeWidth={2 * grosorDe(m)} />}
           {m.kind !== 'pen' && (
             <text x={mid[0] + 6} y={mid[1] - 6} fontSize="13" fontWeight="700" fill={c} stroke="#fff" strokeWidth="3" paintOrder="stroke" style={{ pointerEvents: 'none' }}>
-              {m.kind === 'measure' ? lenLabel(g.points) : areaLabel(g.points)}
+              {(m.kind === 'measure' ? lenLabel : areaLabel)(g.points, escalaDeLaMarca(m, cal))}
             </text>
           )}
         </g>
@@ -796,7 +843,8 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
           {pts.map((p, i) => <circle key={i} cx={p[0]} cy={p[1]} r="3.5" fill={color} />)}
           {draft.kind !== 'calibrate' && all.length >= 2 && (
             <text x={pts[pts.length - 1][0] + 8} y={pts[pts.length - 1][1] - 8} fontSize="13" fontWeight="700" fill={color} stroke="#fff" strokeWidth="3" paintOrder="stroke">
-              {draft.kind === 'area' ? areaLabel(all) : lenLabel(all)}
+              {ventanaDelTrazo && !cabeEn(ventanaDelTrazo, all[all.length - 1], ventanas) ? 'Otro dibujo'
+                : (draft.kind === 'area' ? areaLabel : lenLabel)(all, escalaDeTrazo(all))}
             </text>
           )}
         </g>
@@ -819,18 +867,25 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
     const pdfDist = dist2d(calibAsk.p1, calibAsk.p2);
     if (!pdfDist || !meters) return;
     const upp = meters / pdfDist;
+    const antes = cal;
     setCalibrations(prev => ({ ...prev, [String(page)]: { units_per_pdf: upp, display_unit: unit } }));
     setCalibAsk(null);
     setRecalibrar(false);
     // Se vuelve a lo que se estaba haciendo (Medir o Área), ya con la escala.
     if (!midiendo) setTool('measure');
     try {
-      await apiFetch(`${API}/api/pdf/calibration`, {
+      const r = await apiFetch(`${API}/api/pdf/calibration`, {
         method: 'PUT',
         body: JSON.stringify({ node_id: nodeId, page, units_per_pdf: upp, display_unit: unit })
       });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.success) throw new Error(d.error || 'No se pudo guardar la escala.');
       toast.success(`Escala fijada${escalaLegible(upp, unit) ? `: ${escalaLegible(upp, unit)}` : ''}. Ya puedes medir.`);
-    } catch (e) { toast.error('No se pudo guardar la calibración'); }
+    } catch (e) {
+      // Sin guardar no se mide con ella: al volver no estaría, y los demás verían otra cifra.
+      setCalibrations(prev => { const n = { ...prev }; if (antes) n[String(page)] = antes; else delete n[String(page)]; return n; });
+      toast.error(e.message || 'No se pudo guardar la escala.');
+    }
   };
 
   // El halo de la marca elegida y el distintivo de las que citan documentos (con su número).
@@ -948,6 +1003,11 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   // la vista --y el de la escala, al enfocarse solo, se llevaba el plano a su esquina-- y en una hoja pequeña la tapaban
   // y se tragaban los clics.
   const enMarco = (aviso) => (marco ? createPortal(aviso, marco) : aviso);
+  // Con qué escalas está medida la hoja: las de sus medidas, o la fijada a mano.
+  const usadas = [...new Set(pageMarkups.map(m => m.style?.escala?.razon).filter(Boolean))];
+  const escalasDeLaHoja = conPlano ? `Escala ${escalasDistintas(ventanas).slice(0, 4).map(textoDeEscala).join(' · ')}`
+    : usadas.length ? `Escala ${usadas.slice(0, 4).map(textoDeEscala).join(' · ')}`
+      : cal ? `Escala ${escalaLegible(cal.units_per_pdf, cal.display_unit) || 'fijada'}` : 'Sin escala';
   const interactive = tool !== 'pan';
   if (datos) {
     return (
@@ -977,6 +1037,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
         onPointerUp={onPointerUp}
         onDoubleClick={onDoubleClick}
       >
+        {conPlano && <RecuadrosDeEscala ventanas={ventanas} activa={ventanaActiva} aPantalla={toScr} />}
         {pageMarkups.map(renderMarkup)}
         {renderEnlaces()}
         {renderTiradores()}
@@ -1088,36 +1149,28 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
         </div>,
       )}
 
-      {/* LA ESCALA, AL MEDIR: si falta, qué hacer; si está, cuál es y «Cambiar». */}
+      {/* LA ESCALA, AL MEDIR: la de cada dibujo si el plano la trae; si no, la fijada a mano. */}
       {midiendo && !calibAsk && enMarco(
-        <div {...AISLADO} style={{ position: 'absolute', top: 12, left: '50%', transform: 'translateX(-50%)', width: 'max-content', maxWidth: 'min(480px, 60%)', zIndex: 40, display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: '1px solid #cfcabb', borderRadius: 4, background: faltaEscala ? '#f6efe2' : '#faf9f5', color: faltaEscala ? '#734500' : '#141413', fontSize: 13 }}>
-          {faltaEscala
-            ? <span>Primero la escala: marca dos puntos de una distancia conocida (por ejemplo, la escala gráfica del plano).</span>
-            : <><span>Escala {escalaLegible(cal.units_per_pdf, cal.display_unit) || 'fijada'}</span>
-                <button type="button" onClick={() => { setDraft(null); setRecalibrar(true); }}
-                  style={{ padding: '2px 8px', border: '1px solid #cfcabb', borderRadius: 3, background: '#fff', color: '#141413', fontSize: 13, cursor: 'pointer' }}>Cambiar</button></>}
-          {recalibrar && cal && <button type="button" onClick={() => { setDraft(null); setRecalibrar(false); }}
-            style={{ padding: '2px 8px', border: '1px solid #cfcabb', borderRadius: 3, background: '#fff', color: '#52524d', fontSize: 13, cursor: 'pointer' }}>Cancelar</button>}
-        </div>,
+        <BarraDeEscala {...AISLADO} modo={leyendoEscala ? 'leyendo' : conPlano ? 'plano' : faltaEscala ? 'falta' : 'mano'}
+          ventanas={ventanas} activa={ventanaActiva} aviso={avisoEscala === 'cruza' && !draft ? null : avisoEscala} conPlano={planoConEscala} puedeCancelar={recalibrar && !!cal}
+          aMano={cal ? escalaLegible(cal.units_per_pdf, cal.display_unit) : ''}
+          alturas={alturas[claveDeAlturas(ventanaActiva)] || 1}
+          onAlturas={(n) => setAlturas(prev => ({ ...prev, [claveDeAlturas(ventanaActiva)]: n }))}
+          onAMano={() => { setDraft(null); setAvisoEscala(null); setAMano(prev => new Set(prev).add(estaHoja)); }}
+          onDelPlano={() => { setDraft(null); setRecalibrar(false); setAMano(prev => { const n = new Set(prev); n.delete(estaHoja); return n; }); }}
+          onCambiar={() => { setDraft(null); setRecalibrar(true); }}
+          onCancelar={() => { setDraft(null); setRecalibrar(false); }} />,
       )}
 
       {/* Barra de estado: totales de la página */}
       {(pageMarkups.length > 0 || draft) && enMarco(
         <div style={{ position: 'absolute', bottom: 12, left: 12, zIndex: 40, background: '#faf9f5', color: '#141413', border: '1px solid #cfcabb', padding: '5px 12px', borderRadius: 4, fontSize: 13, display: 'flex', gap: 14, pointerEvents: 'none', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
-          <span>{cal ? `Escala ${escalaLegible(cal.units_per_pdf, cal.display_unit) || 'fijada'}` : 'Sin escala'}</span>
+          <span>{escalasDeLaHoja}</span>
           {countTotal > 0 && <span>Conteo: <b>{countTotal}</b></span>}
-          {(() => {
-            const ms = pageMarkups.filter(m => m.kind === 'measure');
-            if (!ms.length || !cal) return null;
-            const tot = ms.reduce((s, m) => s + polyLength(m.geometry.points), 0) * cal.units_per_pdf;
-            return <span>Σ Distancias: <b>{fmt(tot)} {cal.display_unit}</b></span>;
-          })()}
-          {(() => {
-            const as = pageMarkups.filter(m => m.kind === 'area');
-            if (!as.length || !cal) return null;
-            const tot = as.reduce((s, m) => s + polyArea(m.geometry.points), 0) * cal.units_per_pdf * cal.units_per_pdf;
-            return <span>Σ Áreas: <b>{fmt(tot)} {cal.display_unit}²</b></span>;
-          })()}
+          {[['Distancias', 'measure', largoReal, ''], ['Áreas', 'area', areaReal, '²']].map(([nombre, kind, medir, sup]) => {
+            const por = Object.entries(totales(pageMarkups.filter(m => m.kind === kind), cal, medir));
+            return por.length > 0 && <span key={kind}>Σ {nombre}: <b>{por.map(([u, n]) => `${fmt(n)} ${u}${sup}`).join(' + ')}</b></span>;
+          })}
         </div>,
       )}
     </div>
