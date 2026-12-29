@@ -93,8 +93,11 @@ def app(monkeypatch, prohibidos):
     return app
 
 
+CUENTAS = {'Ana': 7, 'Luis': 9, 'Beto': 11}      # la cuenta de cada quien (57); la sesión de las pruebas es la 7
+
+
 def _marca(kind='nube', autor='Ana', estilo=None):
-    return (kind, estilo or {}, {'p': [10, 20]}, autor, 'obra')
+    return (kind, estilo or {}, {'p': [10, 20]}, autor, 'obra', CUENTAS[autor])
 
 
 # ── Citar ─────────────────────────────────────────────────────────────────────
@@ -181,7 +184,7 @@ def test_el_sello_exige_un_estado_de_revision(app, monkeypatch):
 
 def test_al_listar_lo_que_no_se_puede_abrir_sale_restringido_y_sin_nombre(app, monkeypatch, prohibidos):
     prohibidos.add(AJENO)
-    marcas = [(1, 1, 'nube', {}, {'citas': [INFORME, AJENO, FOTO]}, None, 'Ana', AHORA, True, AHORA, VIGENTE, 2, None)]
+    marcas = [(1, 1, 'nube', {}, {'citas': [INFORME, AJENO, FOTO]}, None, 'Ana', AHORA, True, AHORA, VIGENTE, 2, None, 7)]
     docs = [(INFORME, 'obra', 'Informe.pdf', 'FILE'), (AJENO, 'obra', 'Contrato.pdf', 'FILE')]
     _conectar(monkeypatch, [marcas, docs])
     r = app.test_client().get(f'/api/pdf/markups?node_id={PLANO}')
@@ -207,7 +210,7 @@ def test_citado_en_lista_las_marcas_y_oculta_los_planos_sin_permiso(app, monkeyp
     assert citas[0]['como'] == 'foto' and citas[0]['pagina'] == 2
     assert citas[0]['version'] == {'id': ANTERIOR, 'numero': 1, 'vigente': False}
     sql, params = cur.queries[-1]
-    assert 'm.publicado OR m.created_by' in sql and params[-1] == 'Ana'   # lo ajeno sin publicar no sale
+    assert 'm.publicado OR (m.created_by_id = %s' in sql and params[-2:] == (7, 'Ana')   # lo ajeno sin publicar no sale
     assert r.headers['Cache-Control'] == 'private, no-store'
 
 
@@ -221,7 +224,7 @@ def test_citado_en_exige_poder_abrir_el_documento(app, monkeypatch, prohibidos):
 # ── Marcas por versión (migración 36) ─────────────────────────────────────────
 
 def test_listar_por_version_filtra_y_cuenta_las_demas(app, monkeypatch):
-    marcas = [(3, 1, 'cloud', {}, {}, None, 'Ana', AHORA, True, AHORA, ANTERIOR, 1, None)]
+    marcas = [(3, 1, 'cloud', {}, {}, None, 'Ana', AHORA, True, AHORA, ANTERIOR, 1, None, 7)]
     # marcas · su observación · la del plano · si la nube es de encargo (46) · para la nube suelta (de ninguna
     # incidencia): la empresa de quien mira y las incidencias vivas del plano · otras versiones
     cur, _ = _conectar(monkeypatch, [marcas, [], [], [], (None,), [], [(VIGENTE, 2, 4)]])
@@ -231,7 +234,7 @@ def test_listar_por_version_filtra_y_cuenta_las_demas(app, monkeypatch):
     assert d['en_otras_versiones'] == [{'version_id': VIGENTE, 'version_number': 2, 'marcas': 4}]
     sql, params = cur.queries[0]
     assert 'm.file_version_id = %s OR (m.file_version_id IS NULL AND n.current_version_id = %s)' in sql
-    assert params == [PLANO, 'Ana', ANTERIOR, ANTERIOR]   # las de antes de la 36 cuentan como de la vigente
+    assert params == [PLANO, 7, 'Ana', ANTERIOR, ANTERIOR]   # las de antes de la 36 cuentan como de la vigente
 
 
 def test_sin_version_se_listan_todas_como_siempre(app, monkeypatch):
@@ -271,7 +274,7 @@ def test_no_se_lleva_lo_que_ya_esta_en_la_vigente_ni_lo_ajeno_sin_publicar(app, 
     assert app.test_client().post('/api/pdf/markups/5/llevar').status_code == 409
     cur, _ = _conectar(monkeypatch, [None])
     assert app.test_client().post('/api/pdf/markups/5/llevar').status_code == 404
-    assert 'm.publicado OR m.created_by = %s' in cur.queries[0][0]
+    assert 'm.publicado OR (m.created_by_id = %s' in cur.queries[0][0] and cur.queries[0][1] == (5, 7, 'Ana')
 
 
 # ── Aviso al suprimir lo citado ───────────────────────────────────────────────
@@ -324,7 +327,7 @@ def _observacion_lista(monkeypatch):
 
 
 def _fila_marca(autor='Ana', publicado=False):
-    return (autor, publicado, 2, 'cloud', PLANO, 'obra', 'DR-803.pdf', VIGENTE, 2)
+    return (autor, publicado, 2, 'cloud', PLANO, 'obra', 'DR-803.pdf', VIGENTE, 2, CUENTAS[autor])
 
 
 def test_crear_observacion_desde_la_marca(app, monkeypatch):
@@ -389,8 +392,8 @@ def test_observacion_solo_con_miembros_y_una_viva_por_marca(app, monkeypatch):
 
 
 def test_al_listar_cada_marca_trae_su_observacion_y_si_vencio(app, monkeypatch):
-    marcas = [(5, 1, 'cloud', {}, {}, None, 'Ana', AHORA, True, AHORA, VIGENTE, 2, None),
-              (6, 1, 'arrow', {}, {}, None, 'Ana', AHORA, True, AHORA, VIGENTE, 2, None)]
+    marcas = [(5, 1, 'cloud', {}, {}, None, 'Ana', AHORA, True, AHORA, VIGENTE, 2, None, 7),
+              (6, 1, 'arrow', {}, {}, None, 'Ana', AHORA, True, AHORA, VIGENTE, 2, None, 7)]
     obs = [(55, 'ISS-012', 'Abierto', 'Cota', 9, 7, datetime(2001, 1, 1), '5')]
     cur, _ = _conectar(monkeypatch, [marcas, obs, [(9, 'Luis'), (7, 'Ana')]])
     d = app.test_client().get(f'/api/pdf/markups?node_id={PLANO}').get_json()
@@ -408,7 +411,7 @@ def test_leer_la_observacion_nombra_la_correccion_sin_dar_acceso(app, monkeypatc
             [{'documento': INFORME, 'por': 'luis@obra.pe'}, {'documento': AJENO, 'por': 'luis@obra.pe'}],
             [{'event': 'detected', 'by': 'ana@obra.pe'}, {'event': 'commented', 'texto': 'Va'}], False, AHORA)
     docs = [(INFORME, 'obra', 'DR-803-Rev2.pdf', 'FILE'), (AJENO, 'obra', 'Contrato.pdf', 'FILE')]
-    _conectar(monkeypatch, [('Ana', True), fila, [(9, 'Luis'), (7, 'Ana')], docs])
+    _conectar(monkeypatch, [('Ana', True, 7), fila, [(9, 'Luis'), (7, 'Ana')], docs])
     r = app.test_client().get('/api/pdf/markups/5/observacion')
     o = r.get_json()['observacion']
     assert o['estado'] == 'Corregido' and o['autor'] == 'Ana' and len(o['historial']) == 2
@@ -420,7 +423,7 @@ def test_leer_la_observacion_nombra_la_correccion_sin_dar_acceso(app, monkeypatc
 
 
 def test_leer_la_observacion_del_borrador_de_otro_no_existe(app, monkeypatch):
-    cur, _ = _conectar(monkeypatch, [('Luis', False)])
+    cur, _ = _conectar(monkeypatch, [('Luis', False, 9)])
     assert app.test_client().get('/api/pdf/markups/5/observacion').status_code == 404
     assert len(cur.queries) == 1
 
@@ -440,7 +443,7 @@ def test_con_observacion_abierta_la_marca_no_se_retira_ni_se_borra(app, monkeypa
 # ── Editar la figura: mover, tamaño, color y texto (29-oct-2026) ─────────────
 
 def _figura(kind='cloud', geo=None, autor='Ana'):
-    return (kind, {'color': '#b93535'}, geo or {'x': 10, 'y': 20, 'w': 30, 'h': 40}, autor, 'obra')
+    return (kind, {'color': '#b93535'}, geo or {'x': 10, 'y': 20, 'w': 30, 'h': 40}, autor, 'obra', CUENTAS[autor])
 
 
 def _update(cur):
@@ -582,8 +585,8 @@ def test_comentar_anade_en_la_base_con_autor_y_fecha(app, monkeypatch):
     assert d['comentario']['autor_id'] == 7 and d['comentario']['en'].endswith('Z')
     assert len(d['comentarios']) == 2
     sql, p = cur.queries[0]
-    assert "|| %s::jsonb" in sql and 'publicado OR created_by = %s' in sql      # se añade, no se reescribe
-    assert json.loads(p[0])[0]['texto'] == 'Revisar cota' and p[1:] == (5, 'Ana', pdf.TOPE_COMENTARIOS)
+    assert "|| %s::jsonb" in sql and 'publicado OR (created_by_id = %s' in sql      # se añade, no se reescribe
+    assert json.loads(p[0])[0]['texto'] == 'Revisar cota' and p[1:] == (5, 7, 'Ana', pdf.TOPE_COMENTARIOS)
 
 
 def test_comentario_vacio_largo_o_sin_ver_la_marca(app, monkeypatch):
@@ -623,7 +626,7 @@ def test_duplicar_y_llevar_no_copian_la_conversacion(app, monkeypatch):
 def test_una_nube_nueva_trae_a_que_incidencias_puede_ir_y_otra_marca_no(app, monkeypatch):
     vistos = []
     def destinos(cur, rows, nodo):
-        vistos.append((rows[0]['kind'], rows[0]['created_by'], nodo))
+        vistos.append((rows[0]['kind'], rows[0]['mia'], nodo))
         rows[0]['puede_unirse_a'] = [{'id': '9', 'codigo': 'ISS-009', 'clase': 'observacion', 'asigna': True}]
         return rows
     monkeypatch.setattr(pdf, '_con_incidencias_para_la_nube_suelta', destinos)
@@ -631,7 +634,7 @@ def test_una_nube_nueva_trae_a_que_incidencias_puede_ir_y_otra_marca_no(app, mon
     r = app.test_client().post('/api/pdf/markups', json={'node_id': PLANO, 'model_urn': 'obra', 'page': 1,
                                                          'kind': 'cloud', 'geometry': {}})
     assert r.status_code == 200 and r.get_json()['puede_unirse_a'][0]['codigo'] == 'ISS-009'
-    assert vistos == [('cloud', 'Ana', PLANO)]
+    assert vistos == [('cloud', True, PLANO)]
     _conectar(monkeypatch, [(VIGENTE,), (44,)])
     r = app.test_client().post('/api/pdf/markups', json={'node_id': PLANO, 'model_urn': 'obra', 'page': 1,
                                                          'kind': 'arrow', 'geometry': {}})

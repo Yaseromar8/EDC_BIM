@@ -12,10 +12,20 @@ export function etiquetaDeVersion(it) {
   return `v${it.version_number || it.version || '?'}`;
 }
 
-export function previsualizacion(it, url) {
+// LAS MARCAS SON DE LA VERSIÓN QUE SE MIRA (docs/archivos/41). Lo dice quien firma la URL (`d.version`, `d.vigente`); si es un
+// servidor anterior, la que se pidió. Sin esto, lo dibujado sobre la V1 se guardaba en la vigente.
+export function versionesAbiertas(it, d) {
+  const pedida = it && it.version_id ? { id: it.version_id, version_number: it.version_number ?? it.version ?? null } : null;
+  return { version: (d && d.version) || pedida, vigente: (d && d.vigente) || null };
+}
+
+export function previsualizacion(it, url, d = null) {
+  const abiertas = versionesAbiertas(it, d);
   return {
     name: (it && it.name) || '',
-    versionLabel: etiquetaDeVersion(it),
+    versionLabel: etiquetaDeVersion(it && it.version_id && !it.version_number && !it.version
+      ? { ...it, version_number: abiertas.version?.version_number } : it),
+    ...abiertas,
     url,
     nodeId: it ? it.node_id : undefined,
     // La imagen de espera y los mosaicos se piden POR VERSION: sin esto, al abrir una version anterior el lector

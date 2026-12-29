@@ -313,7 +313,7 @@ def test_el_markup_personal_publicado_TIENE_RUTAS_no_solo_columnas():
     Ahora: el listado FILTRA y publicar es un acto propio.
     """
     fuente = io.open(os.path.join(RAIZ, 'routes', 'pdf_tools.py'), encoding='utf-8').read()
-    assert 'publicado OR created_by' in fuente, (
+    assert '(publicado OR """ + _autor.es_mia_sql() + """)' in fuente, (
         'el listado tiene que ensenar lo publicado MAS lo propio sin publicar')
     assert "/publicar'" in fuente, 'falta el acto de publicar'
 
@@ -323,7 +323,7 @@ def test_el_filtro_de_visibilidad_va_en_el_SQL():
     enviado por la red."""
     fuente = io.open(os.path.join(RAIZ, 'routes', 'pdf_tools.py'), encoding='utf-8').read()
     cuerpo = fuente.split('def list_markups')[1].split('\ndef ')[0]
-    assert 'publicado OR created_by' in cuerpo
+    assert '(publicado OR """ + _autor.es_mia_sql() + """)' in cuerpo      # la cuenta, no el nombre (57)
     assert 'WHERE file_node_id' in cuerpo
 
 
@@ -332,5 +332,5 @@ def test_solo_el_autor_publica_su_marca():
     quien la hizo. Un administrador tampoco publica por el."""
     fuente = io.open(os.path.join(RAIZ, 'routes', 'pdf_tools.py'), encoding='utf-8').read()
     cuerpo = fuente.split('def publicar_markup')[1].split('\ndef ')[0]
-    assert 'AND created_by = %s' in cuerpo, 'cualquiera podria publicar la marca de otro'
+    assert 'WHERE id = %s AND """ + _autor.es_mia_sql()' in cuerpo, 'cualquiera podria publicar la marca de otro'
     assert "role" not in cuerpo, 'el admin no publica por su autor'

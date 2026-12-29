@@ -14,12 +14,13 @@ export default function useDocPreview(projectPrefix) {
       const porVersion = it.version_id
         ? `&version_id=${encodeURIComponent(it.version_id)}`
         : '';
-      const r = await apiFetch(`${API}/api/docs/signed-url?model_urn=${encodeURIComponent(projectPrefix)}&id=${encodeURIComponent(it.node_id)}${porVersion}`);
+      const r = await apiFetch(`${API}/api/docs/signed-url?model_urn=${encodeURIComponent(projectPrefix)}&id=${encodeURIComponent(it.node_id)}${porVersion}&con_version=1`);
       const d = await r.json();
       if (!d.success || !d.url) throw new Error(d.error || 'No se pudo abrir');
       // Nombre intacto y versión aparte (`versionLabel`): el visor decide el
       // formato por la extensión del nombre. Ver utils/vistaPrevia.js.
-      setPreview(previsualizacion(it, d.url));
+      setPreview({ ...previsualizacion(it, d.url, d),
+                   irAVersion: (id) => open({ ...it, version_id: id, version_number: null, version: null }) });
     } catch (e) {
       toast.error(e.message || 'No se pudo abrir el documento');
     }

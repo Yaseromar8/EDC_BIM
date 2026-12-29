@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { previsualizacion, etiquetaDeVersion, tipoDeVista } from '../src/utils/vistaPrevia.js';
+import { previsualizacion, versionesAbiertas, etiquetaDeVersion, tipoDeVista } from '../src/utils/vistaPrevia.js';
 
 let pass = 0, fail = 0;
 async function test(name, fn) {
@@ -90,6 +90,25 @@ await test('la busqueda global abre con el lector de la casa, no con el visor de
     const s = fuente('components/BusquedaGlobalModule.jsx');
     assert.match(s, /<DocQuickView file=\{preview\}/);
     assert.doesNotMatch(s, /<iframe\s+title/);
+});
+
+// 41 · dibujar mirando la V1 guardaba la marca en la vigente, y se veían mezcladas las de todas las versiones.
+await test('la vista rápida sabe de qué versión son las marcas', () => {
+    const uno = { id: 'v1', version_number: 1 }, dos = { id: 'v2', version_number: 2 };
+    const p = previsualizacion({ node_id: 'n', name: 'A.pdf', version_id: 'v1' }, 'u', { version: uno, vigente: dos });
+    assert.deepEqual([p.version, p.vigente, p.versionLabel], [uno, dos, 'v1']);
+    assert.deepEqual(previsualizacion({ node_id: 'n', name: 'A.pdf' }, 'u', { version: dos, vigente: dos }).version, dos);
+    assert.deepEqual(versionesAbiertas({ version_id: 'v1', version_number: 1 }, { url: 'u' }), { version: uno, vigente: null }, 'servidor anterior');
+    assert.deepEqual(versionesAbiertas({ node_id: 'n' }, { url: 'u' }), { version: null, vigente: null }, 'no se inventa');
+});
+
+await test('todo el que abre el lector con un documento le dice la versión de las marcas', () => {
+    for (const f of ['components/DocQuickView.jsx', 'components/IssueModule.jsx', 'components/DocumentViewer.jsx']) {
+        const abre = fuente(f).split('<PDFViewer').slice(1).map(x => x.slice(0, 9000));
+        assert.ok(abre.length && abre.every(x => /versionDeLasMarcas=/.test(x) && /versionVigente=/.test(x)), f);
+    }
+    assert.match(fuente('components/IssueModule.jsx'), /con_version=1/);
+    assert.match(fuente('hooks/useDocPreview.js'), /con_version=1/);
 });
 
 console.log(JSON.stringify({ banco: 'vistaPrevia', pass, fail }));

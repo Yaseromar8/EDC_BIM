@@ -6,7 +6,7 @@ import toast from 'react-hot-toast';
 import { API } from '../utils/helpers';
 import { createPortal } from 'react-dom';
 import { apiFetch } from '../utils/apiFetch';
-import { ventanaDe, cabeEn, escalaParaGuardar, escalaDeLaMarca, medidaDelPlano, sigueEnSuDibujo, largoReal, areaReal, totales, escalasDistintas, textoDeEscala } from '../utils/escalasDelPlano';
+import { ventanaDe, cabeEn, escalaParaGuardar, escalaDeLaMarca, medidaDelPlano, sigueEnSuDibujo, avisoAlFijar, conOtraEscala, dependenDeLaHoja, largoReal, areaReal, totales, escalasDistintas, textoDeEscala } from '../utils/escalasDelPlano';
 import useEscalasDelPlano from '../hooks/useEscalasDelPlano';
 import { RecuadrosDeEscala, BarraDeEscala } from './EscalaDelPlano';
 import { useMarcoDelLector, useRanuraDelLector } from '../utils/contextoDelLector';
@@ -26,7 +26,7 @@ import LeyendaDeNubes from './nubes/LeyendaDeNubes';
 import { confirmAction } from '../utils/confirm';
 import useMarcasSinGuardar from '../hooks/useMarcasSinGuardar';
 import { idProvisional } from '../utils/marcasPendientes';
-import { crearHistorial, cambioEntre, conCambio, vuelveIgual } from '../utils/historialDeMarcas';
+import { crearHistorial, cambioEntre, conCambio, esMia, vuelveIgual } from '../utils/historialDeMarcas';
 import { AvisoSinGuardar, BarraSinGuardar } from './MarcasSinGuardar';
 
 // El nombre de cada tipo de marca, para quien navega con el teclado o un lector de pantalla.
@@ -155,7 +155,7 @@ function conTirador(g, i, p) {
 const parar = (e) => e.stopPropagation();
 const AISLADO = { onMouseDown: parar, onPointerDown: parar, onDoubleClick: parar };
 
-export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, tool, setTool, color, userName,
+export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, tool, setTool, color, userName, cuenta,
                                          versionDeLasMarcas = null, versionVigente = null, onIrAVersion = null,
                                          seleccion = SIN_SELECCION, despachar = () => {}, onIrAPagina = null,
                                          onObservacionesDelPlano = null, nombreDelDocumento = '',
@@ -173,6 +173,8 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   const [textDraft, setTextDraft] = useState(null);    // { p } donde se escribe un texto
   const casilla = useRef(null);                         // la casilla de ese texto
   const [calibAsk, setCalibAsk] = useState(null);      // { p1, p2 } pidiendo distancia real
+  const [puedeFijar, setPuedeFijar] = useState(true);  // fijar la escala de la obra; quien no, mide con una suya
+  const [misEscalas, setMisEscalas] = useState({});    // { hoja: escala }: no salen de esta pantalla
   const [recalibrar, setRecalibrar] = useState(false);  // «Cambiar» la escala ya fijada
   // LO ELEGIDO (la marca y su barra, el panel del plano) lo lleva el lector en UNA máquina de estados
   // (utils/seleccionDelLector.js, docs/archivos/25 P4): aquí solo se lee y se piden actos.
@@ -203,7 +205,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   // como antes: todas las del documento.
   const versionId = versionDeLasMarcas?.id || null;
   // LO QUE AÚN NO ESTÁ EN EL SERVIDOR se ve con las demás y no se pierde (docs/archivos/39).
-  const sinGuardar = useMarcasSinGuardar({ API, quien: userName || '', nodeId, versionId, activo: !datos,
+  const sinGuardar = useMarcasSinGuardar({ API, quien: userName || '', cuenta, nodeId, versionId, activo: !datos,
     alGuardarse: (p, r) => alGuardarse(p, r) });
   const markups = useMemo(() => datos?.markups || (sinGuardar.deAqui.length
     ? [...propias, ...sinGuardar.deAqui.map(p => ({ ...p.marca, _unsaved: true, _fallo: !!p.fallo, _motivo: p.motivo || null }))]
@@ -231,6 +233,8 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   // También hacen falta si hay medidas hechas así: para no dejar que una se mueva a otro dibujo.
   const ventanas = useEscalasDelPlano(leerEscalas, page, midiendo || markups.some(m => m.page === page && medidaDelPlano(m)));
   const estaHoja = `${nodeId}:${versionId || ''}:${page}`;
+  const miEscala = misEscalas[estaHoja] || null;
+  const enUso = miEscala || cal;                              // con la que se mide; `cal` es la de la obra
   const [aMano, setAMano] = useState(() => new Set());        // hojas donde se prefirió la fijada a mano
   const [alturas, setAlturas] = useState({});                 // { hoja:ventana: veces } en los perfiles
   const [ventanaBajo, setVentanaBajo] = useState(null);       // el dibujo bajo el puntero
@@ -238,7 +242,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   const planoConEscala = !!ventanas?.some(v => v.porPunto);
   const leyendoEscala = midiendo && !ventanas && !aMano.has(estaHoja);
   const conPlano = midiendo && planoConEscala && !aMano.has(estaHoja);
-  const faltaEscala = midiendo && !conPlano && !leyendoEscala && (!cal || recalibrar);
+  const faltaEscala = midiendo && !conPlano && !leyendoEscala && (!enUso || recalibrar);
   // En una medida a medias manda el dibujo donde empezó.
   const ventanaDelTrazo = conPlano && draft?.points && draft.kind === tool ? ventanaDe(draft.points[0], ventanas) : null;
   const ventanaActiva = conPlano ? ventanaDelTrazo || (ventanas.includes(ventanaBajo) ? ventanaBajo : null) : null;
@@ -246,7 +250,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   // Cuál de los ejes del PDF es el vertical, tal como se ve la hoja.
   const ejeVertical = vp && Math.abs(vp.transform[1]) > Math.abs(vp.transform[3]) ? 'x' : 'y';
   const escalaDeTrazo = (puntos) => {
-    if (!conPlano) return cal && !leyendoEscala ? { units_per_pdf: cal.units_per_pdf, display_unit: cal.display_unit, origen: 'mano' } : null;
+    if (!conPlano) return enUso && !leyendoEscala ? { units_per_pdf: enUso.units_per_pdf, display_unit: enUso.display_unit, origen: 'mano' } : null;
     const v = ventanaDe(puntos[0], ventanas);
     return escalaParaGuardar(v, alturas[claveDeAlturas(v)] || 1, ejeVertical);
   };
@@ -276,7 +280,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
         avisarDelPlano.current?.(delPlano.filter(o => observacionViva(o)).length);
       }).catch(() => {});
     apiFetch(`${API}/api/pdf/calibration?node_id=${nodeId}`).then(r => r.json())
-      .then(d => { if (vigente && d.success) setCalibrations(d.calibrations || {}); }).catch(() => {});
+      .then(d => { if (vigente && d.success) { setCalibrations(d.calibrations || {}); setPuedeFijar(d.puede_fijar !== false); } }).catch(() => {});
     return () => { vigente = false; };
   }, [nodeId, versionId, vuelta]);
 
@@ -338,7 +342,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   };
   const saveMarkup = async (kind, geometry, text = null, extra = {}) => {
     const style = { color, ...extra };
-    const local = { id: idProvisional(), page, kind, geometry, style, text, created_by: userName,
+    const local = { id: idProvisional(), page, kind, geometry, style, text, created_by: userName, mia: true,
                     created_at: new Date().toISOString(), publicado: false, citas: [], fotos: [],
                     version_id: versionId, version_number: versionDeLasMarcas?.version_number ?? null };
     apuntar({ que: 'crear', id: local.id });
@@ -457,7 +461,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   // Ctrl+Z y Ctrl+Y deshacen y rehacen; con un trazo a medias, Ctrl+Z y Retroceso le quitan el último punto.
   const suprimirElegida = async () => {
     const m = markups.find(x => x.id === elegida);
-    if (!m || !userName || m.created_by !== userName) return;
+    if (!esMia(m, userName)) return;
     if (!vuelveIgual(m, userName) && !observacionViva(m.observacion) && !(await confirmAction({
       title: `¿Suprimir esta ${(NOMBRE_DE_MARCA[m.kind] || 'marca').toLowerCase()}?`, confirmText: 'Suprimir', danger: true,
       message: 'Está publicada o tiene comentarios, referencias o fotos: no se podrá deshacer.' }))) return;
@@ -534,7 +538,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
 
   // ── Editar la figura ──
   // Solo su autor, y solo mientras es su borrador sin observación abierta: es la regla del servidor (PATCH).
-  const editable = (m) => !!m && !String(m.id).startsWith('tmp_') && !!userName && m.created_by === userName
+  const editable = (m) => !!m && !String(m.id).startsWith('tmp_') && esMia(m, userName)
     && !m.publicado && !observacionViva(m.observacion);
   const toPdfRef = useRef(toPdf);
   toPdfRef.current = toPdf;
@@ -727,7 +731,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
         <ObservacionesDelPlano API={API} obra={projectPrefix} nodeId={nodeId} nombre={nombreDelDocumento}
           version={{ id: versionId || vigenteId, numero: versionDeLasMarcas?.version_number ?? versionVigente?.version_number }}
           // Las que esta persona ve de esta versión: publicadas o suyas, ya guardadas.
-          marcas={markups.filter(m => !String(m.id).startsWith('tmp_') && (m.publicado || m.created_by === userName))}
+          marcas={markups.filter(m => !String(m.id).startsWith('tmp_') && (m.publicado || esMia(m, userName)))}
           pedido={pedidoAlPanel(seleccion)} onPinPendiente={setPinPendiente} onAbierta={setAbiertaDelPlano}
           onIrAPin={(pin) => onIrAPagina?.(pin.pagina)}
           onCambio={() => setVuelta(v => v + 1)}
@@ -999,19 +1003,28 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
     if (!pdfDist || !meters) return;
     const upp = meters / pdfDist;
     const antes = cal;
-    setCalibrations(prev => ({ ...prev, [String(page)]: { units_per_pdf: upp, display_unit: unit } }));
+    const escrita = escalaLegible(upp, unit);
     setCalibAsk(null);
     setRecalibrar(false);
     // Se vuelve a lo que se estaba haciendo (Medir o Área), ya con la escala.
     if (!midiendo) setTool('measure');
+    const suya = (e) => setMisEscalas(prev => ({ ...prev, [estaHoja]: e }));
+    if (!puedeFijar) {
+      suya({ units_per_pdf: upp, display_unit: unit });
+      toast.success(`Escala${escrita ? ` ${escrita}` : ''} solo para tus medidas. La de la obra no cambia.`);
+      return;
+    }
+    suya(null);
+    setCalibrations(prev => ({ ...prev, [String(page)]: { units_per_pdf: upp, display_unit: unit } }));
     try {
       const r = await apiFetch(`${API}/api/pdf/calibration`, {
         method: 'PUT',
-        body: JSON.stringify({ node_id: nodeId, page, units_per_pdf: upp, display_unit: unit })
+        body: JSON.stringify({ node_id: nodeId, page, units_per_pdf: upp, display_unit: unit, version_id: versionId })
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.success) throw new Error(d.error || 'No se pudo guardar la escala.');
-      toast.success(`Escala fijada${escalaLegible(upp, unit) ? `: ${escalaLegible(upp, unit)}` : ''}. Ya puedes medir.`);
+      if (d.calibration) setCalibrations(prev => ({ ...prev, [String(page)]: d.calibration }));
+      toast.success(`Escala fijada${escrita ? `: ${escrita}` : ''}. Ya puedes medir.`);
     } catch (e) {
       // Sin guardar no se mide con ella: al volver no estaría, y los demás verían otra cifra.
       setCalibrations(prev => { const n = { ...prev }; if (antes) n[String(page)] = antes; else delete n[String(page)]; return n; });
@@ -1138,7 +1151,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   const usadas = [...new Set(pageMarkups.map(m => m.style?.escala?.razon).filter(Boolean))];
   const escalasDeLaHoja = conPlano ? `Escala ${escalasDistintas(ventanas).slice(0, 4).map(textoDeEscala).join(' · ')}`
     : usadas.length ? `Escala ${usadas.slice(0, 4).map(textoDeEscala).join(' · ')}`
-      : cal ? `Escala ${escalaLegible(cal.units_per_pdf, cal.display_unit) || 'fijada'}` : 'Sin escala';
+      : enUso ? `Escala ${escalaLegible(enUso.units_per_pdf, enUso.display_unit) || 'fijada'}` : 'Sin escala';
   const interactive = tool !== 'pan';
   if (datos) {
     return (
@@ -1223,7 +1236,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
             panelAbierto={!!seleccion.panel}
             revisionSugerida={(/(?:^|[-_ .])([A-Z]\d{1,2})(?=\.[a-z0-9]+$|[-_ ])/i.exec(nombreDelDocumento || '') || [])[1] || ''}
             pedido={pedidoALaBarra(seleccion)}
-            esAutor={!!userName && marcaElegida.created_by === userName} editable={editable(marcaElegida)}
+            esAutor={esMia(marcaElegida, userName)} editable={editable(marcaElegida)}
             posicion={{ ...oculta, left: `${Math.max(0, Math.min(100, (k.x / vpInfo.w) * 100))}%`,
                         top: arriba ? `calc(${(k.y / vpInfo.h) * 100}% - 48px)` : `calc(${(k.y2 / vpInfo.h) * 100}% + 10px)` }}
             bajoLaMarca={{ ...oculta, left: `${Math.max(0, Math.min(100, (k.x / vpInfo.w) * 100))}%`,
@@ -1242,7 +1255,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
       })()}
       {marcaElegida && marcaElegida.kind === 'foto' && !marcaElegida._unsaved && (
         <PanelDeMarca key={marcaElegida.id} API={API} obra={projectPrefix} marca={marcaElegida}
-          esAutor={!!userName && marcaElegida.created_by === userName}
+          esAutor={esMia(marcaElegida, userName)}
           editable={editable(marcaElegida)} colores={COLORS}
           versionVigente={versionVigente?.version_number ?? null}
           onLlevar={vigenteId && marcaElegida.version_id && String(marcaElegida.version_id) !== String(vigenteId)
@@ -1277,7 +1290,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
 
       {/* Diálogo de calibración */}
       {calibAsk && enMarco(
-        <div {...AISLADO} style={{ position: 'absolute', top: 16, left: '50%', transform: 'translateX(-50%)', background: '#faf9f5', color: '#141413', padding: '10px 14px', border: '1px solid #cfcabb', borderRadius: 4, boxShadow: '0 2px 8px rgba(20,20,19,0.12)', display: 'flex', alignItems: 'center', gap: 8, zIndex: 50 }}>
+        <div {...AISLADO} style={{ position: 'absolute', top: 16, left: '50%', transform: 'translateX(-50%)', background: '#faf9f5', color: '#141413', padding: '10px 14px', border: '1px solid #cfcabb', borderRadius: 4, boxShadow: '0 2px 8px rgba(20,20,19,0.12)', display: 'flex', flexWrap: 'wrap', maxWidth: 620, alignItems: 'center', gap: 8, zIndex: 50 }}>
           <span style={{ fontSize: 14 }}>Distancia real entre los dos puntos:</span>
           <input id="calib-input" autoFocus type="number" step="any" placeholder="10.00"
             style={{ width: 90, padding: '5px 8px', borderRadius: 3, border: '1px solid #cfcabb', background: '#fff', color: '#141413', fontSize: 14 }}
@@ -1288,14 +1301,20 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
           <button onClick={() => confirmCalibration(parseFloat(document.getElementById('calib-input').value), document.getElementById('calib-unit').value)}
             style={{ background: '#141413', border: 'none', color: '#fff', padding: '6px 14px', borderRadius: 3, fontWeight: 600, cursor: 'pointer', fontSize: 14 }}>Fijar escala</button>
           <button onClick={() => { setCalibAsk(null); setRecalibrar(false); }} aria-label="Cancelar" style={{ background: 'transparent', border: '1px solid #cfcabb', color: '#52524d', padding: '6px 10px', borderRadius: 3, cursor: 'pointer', fontSize: 14 }}>Cancelar</button>
+          <span style={{ flexBasis: '100%', fontSize: 13, color: '#52524d' }}>{avisoAlFijar({ puedeFijar, por: cal?.por,
+            aMano: cal && escalaLegible(cal.units_per_pdf, cal.display_unit), dependen: dependenDeLaHoja(pageMarkups) })}</span>
         </div>,
       )}
 
       {/* LA ESCALA, AL MEDIR: la de cada dibujo si el plano la trae; si no, la fijada a mano. */}
       {midiendo && !calibAsk && ranura && createPortal(
         <BarraDeEscala {...AISLADO} modo={leyendoEscala ? 'leyendo' : conPlano ? 'plano' : faltaEscala ? 'falta' : 'mano'}
-          ventanas={ventanas} activa={ventanaActiva} aviso={avisoEscala === 'cruza' && !draft ? null : avisoEscala} conPlano={planoConEscala} puedeCancelar={recalibrar && !!cal}
-          aMano={cal ? escalaLegible(cal.units_per_pdf, cal.display_unit) : ''}
+          ventanas={ventanas} activa={ventanaActiva} aviso={avisoEscala === 'cruza' && !draft ? null : avisoEscala} conPlano={planoConEscala} puedeCancelar={recalibrar && !!enUso}
+          aMano={enUso ? escalaLegible(enUso.units_per_pdf, enUso.display_unit) : ''}
+          manual={{ solo: !!miEscala, por: cal?.por, fecha: cal?.en && fechaCorta(cal.en), otras: conOtraEscala(pageMarkups, enUso),
+            antes: cal?.anterior && escalaLegible(cal.anterior.units_per_pdf, cal.anterior.display_unit),
+            versionFijada: cal?.version_id && versionId && String(cal.version_id) !== String(versionId) ? cal.version_number : null }}
+          onCompartida={miEscala && cal ? () => { setDraft(null); setMisEscalas(prev => ({ ...prev, [estaHoja]: null })); } : null}
           alturas={alturas[claveDeAlturas(ventanaActiva)] || 1}
           onAlturas={(n) => setAlturas(prev => ({ ...prev, [claveDeAlturas(ventanaActiva)]: n }))}
           onAMano={() => { setDraft(null); setAvisoEscala(null); setAMano(prev => new Set(prev).add(estaHoja)); }}

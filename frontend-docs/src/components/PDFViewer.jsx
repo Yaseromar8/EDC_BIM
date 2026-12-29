@@ -1062,9 +1062,9 @@ export default function PDFViewer({ url, preparando = false,
     return () => window.removeEventListener('keydown', alTeclear);
   }, [nodeId, cajetin]);
   const [vpInfo, setVpInfo] = useState(null); // { vp, w, h } del render actual
-  const userName = (() => {
-    try { return JSON.parse(localStorage.getItem('visor_user') || sessionStorage.getItem('visor_user') || '{}').name || ''; }
-    catch { return ''; }
+  const { name: userName = '', id: cuenta } = (() => {
+    try { return JSON.parse(localStorage.getItem('visor_user') || sessionStorage.getItem('visor_user') || '{}') || {}; }
+    catch { return {}; }
   })();
 
   // CADA DOCUMENTO ADOPTADO LLEVA UN NUMERO NUEVO.
@@ -2976,7 +2976,7 @@ export default function PDFViewer({ url, preparando = false,
                 {nodeId && (
                   <PdfToolsOverlay vpInfo={vpInfo} page={currentPage} nodeId={nodeId}
                     projectPrefix={projectPrefix} tool={tool} setTool={setTool}
-                    color={markupColor} userName={userName} alGuardarMarca={(usado) => setMarkupColor(colorAlAzar(usado))}
+                    color={markupColor} userName={userName} cuenta={cuenta} alGuardarMarca={(usado) => setMarkupColor(colorAlAzar(usado))}
                     versionDeLasMarcas={versionDeLasMarcas} versionVigente={versionVigente} onIrAVersion={onIrAVersion}
                     seleccion={seleccion} despachar={despachar} onIrAPagina={goToPage}
                     onObservacionesDelPlano={setObsDelPlano} nombreDelDocumento={fileName}

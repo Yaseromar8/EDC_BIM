@@ -6,6 +6,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import PDFViewer from './PDFViewer';
 import useDocPreview from '../hooks/useDocPreview';
+import { versionesAbiertas } from '../utils/vistaPrevia';
 import { arbolDocumental } from '../utils/arbolDocumental';
 
 const IssueModule = ({ project, API, user, isAdmin, cfg }) => {
@@ -580,6 +581,7 @@ const IssueModule = ({ project, API, user, isAdmin, cfg }) => {
       } else if (adj.gcs_urn) {
         url += `&urn=${encodeURIComponent(adj.gcs_urn)}`;
       }
+      if (adj.node_id || adj.id) url += '&con_version=1';
       
       const res = await apiFetch(url);
       if (res.ok) {
@@ -596,7 +598,8 @@ const IssueModule = ({ project, API, user, isAdmin, cfg }) => {
           // disponible para este tipo de archivo».
           setPreviewFile({ name: (adj.name || ''), etiqueta, url: data.url,
                            nodeId: adj.node_id || adj.id || null,
-                           versionId: (adj.node_id && adj.version_id) || null });
+                           versionId: (adj.node_id && adj.version_id) || null,
+                           ...versionesAbiertas(adj.node_id ? adj : null, data) });
         } else {
           toast.error('Error: ' + (data.error || 'No se pudo generar la URL.'));
         }
@@ -1550,7 +1553,8 @@ const IssueModule = ({ project, API, user, isAdmin, cfg }) => {
               <div style={{ flex: 1, position: 'relative', background: '#f1f0e8', overflow: 'hidden' }}>
                 {isPdf && (
                   <PDFViewer url={previewFile.url} fileName={previewFile.name}
-                    nodeId={previewFile.nodeId || null} versionId={previewFile.versionId || null} projectPrefix={projectPrefix} />
+                    nodeId={previewFile.nodeId || null} versionId={previewFile.versionId || null} projectPrefix={projectPrefix}
+                    versionDeLasMarcas={previewFile.version || null} versionVigente={previewFile.vigente || null} />
                 )}
                 {isImage && (
                   <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>

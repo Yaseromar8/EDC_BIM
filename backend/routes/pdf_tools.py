@@ -10,10 +10,11 @@ import os
 import traceback
 import uuid
 from flask import Blueprint, request, jsonify, g
-from db import get_db_connection
-from folder_permissions import check_folder_permission
+from db import get_db_connection, registrar_actividad
+from folder_permissions import PERMISSION_LEVELS, check_folder_permission, get_effective_permission
 from perimetro_de_obra import guardia_de_recurso
 import almacen_de_nubes as _alm
+import autor_de_marca as _autor
 
 pdf_tools_bp = Blueprint('pdf_tools', __name__)
 
@@ -40,6 +41,8 @@ def ensure_pdf_tools_tables():
         cur.execute('ALTER TABLE pdf_markups ADD COLUMN IF NOT EXISTS file_version_id UUID')
         cur.execute('ALTER TABLE pdf_markups ADD COLUMN IF NOT EXISTS llevada_de INTEGER')
         cur.execute('CREATE INDEX IF NOT EXISTS idx_pdf_markups_node_version ON pdf_markups(file_node_id, file_version_id)')
+        # 57 · la cuenta de quien la dibujó (`created_by` es su nombre, para enseñarlo).
+        cur.execute('ALTER TABLE pdf_markups ADD COLUMN IF NOT EXISTS created_by_id INTEGER')
         cur.execute('''
             CREATE TABLE IF NOT EXISTS pdf_calibrations (
                 file_node_id UUID NOT NULL,
@@ -50,6 +53,9 @@ def ensure_pdf_tools_tables():
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (file_node_id, page)
             )''')
+        # 57 · en qué versión se fijó y cuál había antes.
+        cur.execute('ALTER TABLE pdf_calibrations ADD COLUMN IF NOT EXISTS file_version_id UUID')
+        cur.execute('ALTER TABLE pdf_calibrations ADD COLUMN IF NOT EXISTS anterior JSONB')
         conn.commit()
         _migrar_a_uuid(cur, conn)
 
@@ -137,13 +143,12 @@ def list_markups():
             #
             # El filtro va en el SQL y no en Python: traer lo ajeno sin publicar
             # y descartarlo despues ya seria haberlo enviado por la red.
-            autor = _user().get('name') or ''
             # 36 · POR VERSIÓN. Con `version_id` solo salen las marcas de ESA versión (las anteriores a la
             # migración, sin versión, cuentan como de la vigente) y además cuántas hay en las demás, para
             # el aviso «3 marcas en la V1 · Ver». Sin `version_id`, como siempre: todas.
             version = _uuid(request.args.get('version_id'))
             cond = 'AND m.page = %s' if page else ''
-            params = [node_id, autor] + ([page] if page else [])
+            params = [node_id, *_autor.de(_user())] + ([page] if page else [])
             if version:
                 cond += """ AND (m.file_version_id = %s OR (m.file_version_id IS NULL AND n.current_version_id = %s))"""
                 params += [version, version]
@@ -151,10 +156,10 @@ def list_markups():
             cur.execute("""SELECT m.id, m.page, m.kind, m.geometry, m.style, m.text_content,
                                   m.created_by, m.created_at, m.publicado, m.publicado_en,
                                   COALESCE(m.file_version_id, n.current_version_id)::text, v.version_number,
-                                  m.llevada_de
+                                  m.llevada_de, m.created_by_id
                              FROM (SELECT * FROM pdf_markups
                                     WHERE file_node_id = %s
-                                      AND (publicado OR created_by = %s)) m
+                                      AND (publicado OR """ + _autor.es_mia_sql() + """)) m
                              JOIN file_nodes n ON n.id = m.file_node_id
                         LEFT JOIN file_versions v ON v.id = COALESCE(m.file_version_id, n.current_version_id)
                             WHERE TRUE """ + cond + """
@@ -166,6 +171,7 @@ def list_markups():
                 "publicado": bool(r[8]),
                 "publicado_en": r[9].isoformat() if r[9] else None,
                 "version_id": r[10], "version_number": r[11], "llevada_de": r[12],
+                "mia": _autor.es_mia(r[13], r[6], _user()),
             } for r in cur.fetchall()]
             _con_enlaces(cur, rows)
             _con_observacion(cur, rows, node_id)
@@ -179,9 +185,9 @@ def list_markups():
                                  JOIN file_versions v ON v.id = COALESCE(m.file_version_id, n.current_version_id)
                                 WHERE m.file_node_id = %s
                                   AND v.id <> %s
-                                  AND (m.publicado OR m.created_by = %s)
+                                  AND (m.publicado OR """ + _autor.es_mia_sql('m') + """)
                                 GROUP BY v.id, v.version_number
-                                ORDER BY v.version_number DESC""", (node_id, version, autor))
+                                ORDER BY v.version_number DESC""", (node_id, version, *_autor.de(_user())))
                 en_otras = [{"version_id": r[0], "version_number": r[1], "marcas": r[2]} for r in cur.fetchall()]
             del_plano = _observaciones_del_plano(cur, node_id)
         return jsonify({"success": True, "markups": rows, "en_otras_versiones": en_otras,
@@ -191,7 +197,7 @@ def list_markups():
         return jsonify({"success": False, "error": str(e)}), 500
 
 
-def _negativa_para_marcar(node_id):
+def _negativa_para_marcar(node_id, nivel='view_markup', acto='marcar este plano'):
     """Dibujar en un plano o levantar una observación sobre él exige «Ver, descargar y marcar» en su carpeta.
 
     Revisar no es editar (docs/archivos/24, D2; ISO 19650): quien revisa observa lo compartido y no modifica el
@@ -208,7 +214,7 @@ def _negativa_para_marcar(node_id):
         return jsonify({"success": False, "error": "No se pudo comprobar el permiso."}), 503
     if not fila:
         return jsonify({"success": False, "error": "Documento no encontrado."}), 404
-    return check_folder_permission(_user(), str(node_id), fila[0], 'view_markup', 'marcar este plano')
+    return check_folder_permission(_user(), str(node_id), fila[0], nivel, acto)
 
 
 @pdf_tools_bp.route('/api/pdf/markups', methods=['POST'])
@@ -244,17 +250,17 @@ def create_markup():
             cur = conn.cursor()
             version = _version_del_documento(cur, d['node_id'], d.get('version_id'))
             cur.execute("""INSERT INTO pdf_markups (file_node_id, model_urn, page, kind, geometry, style, text_content,
-                                                    created_by, file_version_id)
-                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                                                    created_by, file_version_id, created_by_id)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                         (d['node_id'], d['model_urn'], d['page'], d['kind'],
                          json.dumps(d['geometry']), json.dumps(estilo),
-                         d.get('text'), _user().get('name') or d.get('user'), version))
+                         d.get('text'), _user().get('name') or d.get('user'), version, _user().get('id')))
             new_id = cur.fetchone()[0]
             conn.commit()
             # Una NUBE recién dibujada ya lleva a qué incidencias puede ir (5-nov-2026: sin esto no ofrecía «Añadir a
             # la incidencia» ni «Asignar» hasta recargar la hoja). La misma regla que al listar las marcas. La marca
             # ya está guardada: si esto falla, se dice que se guardó y la lista lo trae al recargar.
-            nueva = {'id': new_id, 'kind': d['kind'], 'created_by': _user().get('name') or d.get('user')}
+            nueva = {'id': new_id, 'kind': d['kind'], 'mia': True}
             if d['kind'] == 'cloud':
                 try:
                     _con_incidencias_para_la_nube_suelta(cur, [nueva], d['node_id'])
@@ -283,8 +289,8 @@ def delete_markup(markup_id):
             if u.get('role') == 'admin':
                 cur.execute("DELETE FROM pdf_markups WHERE id = %s", (markup_id,))
             else:
-                cur.execute("DELETE FROM pdf_markups WHERE id = %s AND created_by = %s",
-                            (markup_id, u.get('name')))
+                cur.execute("DELETE FROM pdf_markups WHERE id = %s AND " + _autor.es_mia_sql(),
+                            (markup_id, *_autor.de(u)))
             deleted = cur.rowcount
             conn.commit()
         if not deleted:
@@ -311,7 +317,6 @@ def publicar_markup(markup_id):
     if negativa:
         return negativa
     quiere = bool((request.get_json(silent=True) or {}).get('publicado', True))
-    autor = _user().get('name') or ''
     try:
         with get_db_connection() as conn:
             cur = conn.cursor()
@@ -323,9 +328,9 @@ def publicar_markup(markup_id):
                               SET publicado = %s,
                                   publicado_en = CASE WHEN %s THEN CURRENT_TIMESTAMP ELSE NULL END,
                                   publicado_por = CASE WHEN %s THEN %s ELSE NULL END
-                            WHERE id = %s AND created_by = %s
+                            WHERE id = %s AND """ + _autor.es_mia_sql() + """
                         RETURNING publicado""",
-                        (quiere, quiere, quiere, _user().get('id'), markup_id, autor))
+                        (quiere, quiere, quiere, _user().get('id'), markup_id, *_autor.de(_user())))
             fila = cur.fetchone()
             conn.commit()
         if not fila:
@@ -335,6 +340,17 @@ def publicar_markup(markup_id):
     except Exception as e:
         traceback.print_exc()
         return jsonify({"success": False, "error": str(e)}), 500
+
+
+# LA ESCALA FIJADA A MANO (docs/archivos/41) la usa toda la obra para medir: la fija quien puede «Editar y subir» en la
+# carpeta, y queda quién, cuándo, en qué versión y cuál había. Los demás miden con una suya, que no sale de su pantalla.
+UNIDADES_DE_ESCALA = ('m', 'cm', 'km', 'ft')
+
+
+def _escala(r):
+    """(units_per_pdf, unidad, quién, cuándo, version_id, version_number, anterior) → lo que lee la pantalla."""
+    return {"units_per_pdf": r[0], "display_unit": r[1], "por": r[2], "en": r[3].isoformat() if r[3] else None,
+            "version_id": r[4], "version_number": r[5], "anterior": r[6]}
 
 
 @pdf_tools_bp.route('/api/pdf/calibration', methods=['GET'])
@@ -348,39 +364,70 @@ def get_calibration():
     try:
         with get_db_connection() as conn:
             cur = conn.cursor()
-            cur.execute("SELECT page, units_per_pdf, display_unit FROM pdf_calibrations WHERE file_node_id = %s",
-                        (node_id,))
-            cals = {str(r[0]): {"units_per_pdf": r[1], "display_unit": r[2]} for r in cur.fetchall()}
-        return jsonify({"success": True, "calibrations": cals})
+            cur.execute("""SELECT c.page, c.units_per_pdf, c.display_unit, c.updated_by, c.updated_at,
+                                  c.file_version_id::text, v.version_number, c.anterior
+                             FROM pdf_calibrations c
+                        LEFT JOIN file_versions v ON v.id = c.file_version_id
+                            WHERE c.file_node_id = %s""", (node_id,))
+            cals = {str(r[0]): _escala(r[1:]) for r in cur.fetchall()}
+            cur.execute("SELECT model_urn FROM file_nodes WHERE id = %s", (node_id,))
+            obra = cur.fetchone()
+            nivel = get_effective_permission(_user().get('id'), node_id, obra[0], cursor=cur) if obra else 'none'
+        return jsonify({"success": True, "calibrations": cals,
+                        "puede_fijar": PERMISSION_LEVELS.get(nivel, -1) >= PERMISSION_LEVELS['edit']})
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
 
 
 @pdf_tools_bp.route('/api/pdf/calibration', methods=['PUT'])
 def set_calibration():
-    d = request.get_json() or {}
+    d = request.get_json(silent=True) or {}
     if any(k not in d for k in ('node_id', 'page', 'units_per_pdf')):
         return jsonify({"success": False, "error": "Faltan node_id/page/units_per_pdf"}), 400
-    # La calibracion decide a cuantos metros equivale un pixel del plano: con
-    # ella se miden longitudes. No puede ajustarla quien no es de la obra.
-    negativa = guardia_de_recurso('file_nodes', d['node_id'])
+    try:
+        pagina, factor, unidad = int(d['page']), float(d['units_per_pdf']), d.get('display_unit') or 'm'
+    except (TypeError, ValueError):
+        pagina = factor = 0
+        unidad = None
+    if not (1 <= pagina <= 5000 and 0 < factor < 1e6 and unidad in UNIDADES_DE_ESCALA):
+        return jsonify({"success": False, "error": "La escala no es válida."}), 400
+    nodo = d['node_id']
+    negativa = guardia_de_recurso('file_nodes', nodo) or _negativa_para_marcar(nodo, 'edit', 'fijar la escala del plano')
     if negativa:
         return negativa
+    u = _user()
+    quien = u.get('name') or u.get('email')
     try:
         with get_db_connection() as conn:
             cur = conn.cursor()
-            cur.execute("""INSERT INTO pdf_calibrations (file_node_id, page, units_per_pdf, display_unit, updated_by)
-                           VALUES (%s,%s,%s,%s,%s)
+            version = _version_del_documento(cur, nodo, d.get('version_id'))
+            cur.execute("""INSERT INTO pdf_calibrations AS c (file_node_id, page, units_per_pdf, display_unit, updated_by,
+                                                              file_version_id)
+                           VALUES (%s,%s,%s,%s,%s,%s)
                            ON CONFLICT (file_node_id, page) DO UPDATE SET
+                             anterior = CASE WHEN c.units_per_pdf = EXCLUDED.units_per_pdf
+                                              AND c.display_unit = EXCLUDED.display_unit THEN c.anterior
+                                             ELSE jsonb_build_object('units_per_pdf', c.units_per_pdf,
+                                                    'display_unit', c.display_unit, 'por', c.updated_by, 'en', c.updated_at) END,
                              units_per_pdf = EXCLUDED.units_per_pdf,
                              display_unit = EXCLUDED.display_unit,
                              updated_by = EXCLUDED.updated_by,
-                             updated_at = CURRENT_TIMESTAMP""",
-                        (d['node_id'], d['page'], d['units_per_pdf'],
-                         d.get('display_unit', 'm'), _user().get('name')))
+                             file_version_id = EXCLUDED.file_version_id,
+                             updated_at = CURRENT_TIMESTAMP
+                        RETURNING units_per_pdf, display_unit, updated_by, updated_at, file_version_id::text,
+                                  (SELECT version_number FROM file_versions WHERE id = c.file_version_id), anterior""",
+                        (nodo, pagina, factor, unidad, quien, version))
+            escala = _escala(cur.fetchone())
+            cur.execute("SELECT model_urn, name FROM file_nodes WHERE id = %s", (nodo,))
+            obra, nombre = cur.fetchone()
+            # El historial entero, en el registro de la obra y en el mismo acto: o quedan los dos, o ninguno.
+            registrar_actividad(cur, obra, 'set_plan_scale', 'file', str(nodo), nombre, u.get('email') or quien,
+                                {'pagina': pagina, 'usuario_id': u.get('id'), 'version_id': version,
+                                 'escala': {'units_per_pdf': factor, 'display_unit': unidad}, 'antes': escala['anterior']})
             conn.commit()
-        return jsonify({"success": True})
+        return jsonify({"success": True, "calibration": escala})
     except Exception as e:
+        traceback.print_exc()
         return jsonify({"success": False, "error": str(e)}), 500
 
 
@@ -624,19 +671,18 @@ def editar_markup(markup_id):
     if negativa:
         return negativa
     d = request.get_json(silent=True) or {}
-    autor = _user().get('name') or ''
     try:
         with get_db_connection() as conn:
             cur = conn.cursor()
-            cur.execute("""SELECT m.kind, m.style, m.geometry, m.created_by, n.model_urn
+            cur.execute("""SELECT m.kind, m.style, m.geometry, m.created_by, n.model_urn, m.created_by_id
                              FROM pdf_markups m
                              JOIN file_nodes n ON n.id = m.file_node_id
                             WHERE m.id = %s""", (markup_id,))
             fila = cur.fetchone()
             if not fila:
                 return jsonify({"success": False, "error": "La marca no existe."}), 404
-            kind, estilo, geometria, creador, obra = fila
-            if not autor or creador != autor:
+            kind, estilo, geometria, creador, obra, cuenta = fila
+            if not _autor.es_mia(cuenta, creador, _user()):
                 return jsonify({"success": False, "error": "Solo el autor de la marca puede cambiarla."}), 403
             estilo, geometria = dict(estilo or {}), dict(geometria or {})
             texto = None
@@ -763,14 +809,14 @@ def comentar_marca(markup_id):
             cur.execute("""UPDATE pdf_markups
                               SET style = jsonb_set(COALESCE(style, '{}'::jsonb), '{comentarios}',
                                                     COALESCE(style->'comentarios', '[]'::jsonb) || %s::jsonb)
-                            WHERE id = %s AND (publicado OR created_by = %s)
+                            WHERE id = %s AND (publicado OR """ + _autor.es_mia_sql() + """)
                               AND jsonb_array_length(COALESCE(style->'comentarios', '[]'::jsonb)) < %s
                         RETURNING style->'comentarios'""",
-                        (json.dumps([comentario]), markup_id, autor, TOPE_COMENTARIOS))
+                        (json.dumps([comentario]), markup_id, *_autor.de(_user()), TOPE_COMENTARIOS))
             fila = cur.fetchone()
             if not fila:
-                cur.execute("SELECT 1 FROM pdf_markups WHERE id = %s AND (publicado OR created_by = %s)",
-                            (markup_id, autor))
+                cur.execute("SELECT 1 FROM pdf_markups WHERE id = %s AND (publicado OR " + _autor.es_mia_sql() + ")",
+                            (markup_id, *_autor.de(_user())))
                 if cur.fetchone():
                     return jsonify({"success": False, "code": "TOPE_COMENTARIOS",
                                     "error": "La marca ya tiene %d comentarios: sigue la conversación en una observación."
@@ -797,7 +843,6 @@ def citado_en():
     negativa = guardia_de_recurso('file_nodes', nid)
     if negativa:
         return negativa
-    autor = _user().get('name') or ''
     try:
         with get_db_connection() as conn:
             cur = conn.cursor()
@@ -820,9 +865,9 @@ def citado_en():
                             WHERE n.model_urn = %s
                               AND (COALESCE(m.style->'citas', '[]'::jsonb) ? %s
                                    OR COALESCE(m.style->'fotos', '[]'::jsonb) ? %s)
-                              AND (m.publicado OR m.created_by = %s)
+                              AND (m.publicado OR """ + _autor.es_mia_sql('m') + """)
                             ORDER BY n.name, m.page, m.id
-                            LIMIT 200""", (nid, obra, nid, nid, autor))
+                            LIMIT 200""", (nid, obra, nid, nid, *_autor.de(_user())))
             citas = []
             for r in cur.fetchall():
                 if not _puede_ver(r[3], obra, cache):
@@ -881,7 +926,8 @@ def llevar_a_la_vigente(markup_id):
                              FROM pdf_markups m
                              JOIN file_nodes n ON n.id = m.file_node_id AND NOT n.is_deleted
                         LEFT JOIN file_versions v ON v.id = COALESCE(m.file_version_id, n.current_version_id)
-                            WHERE m.id = %s AND (m.publicado OR m.created_by = %s)""", (markup_id, autor))
+                            WHERE m.id = %s AND (m.publicado OR """ + _autor.es_mia_sql('m') + """)""",
+                        (markup_id, *_autor.de(_user())))
             fila = cur.fetchone()
             if not fila:
                 return jsonify({"success": False, "error": "La marca no existe."}), 404
@@ -892,10 +938,10 @@ def llevar_a_la_vigente(markup_id):
                 return jsonify({"success": False, "error": "Esta marca ya está en la versión vigente."}), 409
             estilo = {k: v for k, v in (estilo or {}).items() if k != 'comentarios'}   # la conversación es de la V anterior
             cur.execute("""INSERT INTO pdf_markups (file_node_id, model_urn, page, kind, geometry, style, text_content,
-                                                    created_by, file_version_id, llevada_de)
-                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                                                    created_by, file_version_id, llevada_de, created_by_id)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                         (nodo, obra, pagina, kind, json.dumps(geometria or {}), json.dumps(estilo or {}),
-                         texto, autor, vigente, markup_id))
+                         texto, autor, vigente, markup_id, _user().get('id')))
             nuevo = cur.fetchone()[0]
             conn.commit()
         return jsonify({"success": True, "id": nuevo, "desde_version": numero})
@@ -925,7 +971,6 @@ def citas_de():
         return jsonify({"success": True, "citas": {}})
     if len(ids) > TOPE_CONSULTA_DE_CITAS:
         ids = ids[:TOPE_CONSULTA_DE_CITAS]
-    autor = _user().get('name') or ''
     salida = {}
     try:
         with get_db_connection() as conn:
@@ -942,8 +987,8 @@ def citas_de():
                                 WHERE n.model_urn = %s
                                   AND (COALESCE(m.style->'citas', '[]'::jsonb) ? %s
                                        OR COALESCE(m.style->'fotos', '[]'::jsonb) ? %s)
-                                  AND (m.publicado OR m.created_by = %s)
-                                GROUP BY m.file_node_id""", (doc[0], nid, nid, autor))
+                                  AND (m.publicado OR """ + _autor.es_mia_sql('m') + """)
+                                GROUP BY m.file_node_id""", (doc[0], nid, nid, *_autor.de(_user())))
                 planos = [(r[0], r[1]) for r in cur.fetchall() if _puede_ver(r[0], doc[0], cache)]
                 if planos:
                     salida[nid] = {'nombre': doc[1], 'marcas': sum(n for _, n in planos), 'planos': len(planos)}
@@ -1187,7 +1232,7 @@ def _con_incidencias_para_la_nube_suelta(cur, rows, node_id):
     """Una NUBE SUELTA (de ninguna incidencia) que esta persona puede repartir lleva a qué incidencias abiertas de este
     plano puede ir y cómo (`puede_unirse_a`: [{id, codigo, titulo, clase, asigna}]). La regla es
     `nubes_de_issue.como_se_anade`, la misma de la ruta que la añade (docs/archivos/25, P2): la pantalla solo la pinta.
-    Se reparte una nube TUYA (las marcas guardan el nombre de su autor) o, si administras la obra, cualquiera."""
+    Se reparte una nube TUYA (`mia`) o, si administras la obra, cualquiera."""
     import flujo_de_issue as iss
     import nubes_de_issue as nub
     sueltas = [m for m in rows if m.get('kind') == nub.TIPO_DE_NUBE and m.get('id') is not None
@@ -1219,7 +1264,7 @@ def _con_incidencias_para_la_nube_suelta(cur, rows, node_id):
     if not destinos:
         return rows
     for m in sueltas:
-        if admin_aqui or m.get('created_by') == (yo.get('name') or ''):
+        if admin_aqui or m.get('mia'):
             m['puede_unirse_a'] = destinos
     return rows
 
@@ -1286,7 +1331,7 @@ def _leer_observaciones_del_plano(nodo):
 
 def _marca_para_observacion(cur, markup_id):
     cur.execute("""SELECT m.created_by, m.publicado, m.page, m.kind, m.file_node_id::text, n.model_urn, n.name,
-                          COALESCE(m.file_version_id, n.current_version_id)::text, v.version_number
+                          COALESCE(m.file_version_id, n.current_version_id)::text, v.version_number, m.created_by_id
                      FROM pdf_markups m
                      JOIN file_nodes n ON n.id = m.file_node_id
                 LEFT JOIN file_versions v ON v.id = COALESCE(m.file_version_id, n.current_version_id)
@@ -1361,8 +1406,8 @@ def crear_observacion(markup_id):
             fila = _marca_para_observacion(cur, markup_id)
             if not fila:
                 return jsonify({"success": False, "error": "La marca no existe."}), 404
-            creador, publicado, pagina, kind, nodo, model_urn, nombre, version_id, version_num = fila
-            if creador != autor:
+            creador, publicado, pagina, kind, nodo, model_urn, nombre, version_id, version_num, cuenta = fila
+            if not _autor.es_mia(cuenta, creador, u):
                 # El borrador de otro no existe para ti; sobre la marca publicada de otro, la observación
                 # la levanta quien la dibujó (es quien sabe qué pidió y quien la verificará).
                 if not publicado:
@@ -1511,13 +1556,12 @@ def leer_observacion(markup_id):
     negativa = guardia_de_recurso('pdf_markups', markup_id)
     if negativa:
         return negativa
-    autor = _user().get('name') or ''
     try:
         with get_db_connection() as conn:
             cur = conn.cursor()
-            cur.execute("SELECT created_by, publicado FROM pdf_markups WHERE id = %s", (markup_id,))
+            cur.execute("SELECT created_by, publicado, created_by_id FROM pdf_markups WHERE id = %s", (markup_id,))
             fila = cur.fetchone()
-            if not fila or (not fila[1] and fila[0] != autor):
+            if not fila or (not fila[1] and not _autor.es_mia(fila[2], fila[0], _user())):
                 return jsonify({"success": False, "error": "La marca no existe."}), 404
             cur.execute("""SELECT id, codigo, estado, titulo, responsable_id, verificador_id, vence_en, origen_id,
                                   descripcion, autor_id, evidencia_correccion, history, autoverificacion,
@@ -1642,8 +1686,8 @@ def observacion_del_plano(node_id):
                                  FROM pdf_markups m JOIN file_nodes n ON n.id = m.file_node_id
                                 WHERE m.id = ANY(%s) AND m.file_node_id = %s
                                   AND (m.file_version_id = %s OR (m.file_version_id IS NULL AND n.current_version_id = %s))
-                                  AND (m.publicado OR m.created_by = %s)""",
-                            (marcas_pedidas, nodo, version_id, version_id, autor))
+                                  AND (m.publicado OR """ + _autor.es_mia_sql('m') + ")",
+                            (marcas_pedidas, nodo, version_id, version_id, *_autor.de(u)))
                 marcas = cur.fetchall()
                 if len(marcas) != len(marcas_pedidas):
                     return jsonify({"success": False, "error": "Alguna marca no es de esta versión del plano.",
@@ -1700,7 +1744,7 @@ def observacion_del_plano(node_id):
             publicadas = [] if borrador else [m[0] for m in marcas if not m[2]]
             if publicadas:
                 cur.execute("""UPDATE pdf_markups SET publicado = TRUE, publicado_en = CURRENT_TIMESTAMP, publicado_por = %s
-                                WHERE id = ANY(%s) AND created_by = %s""", (uid, publicadas, autor))
+                                WHERE id = ANY(%s) AND """ + _autor.es_mia_sql(), (uid, publicadas, *_autor.de(u)))
             conn.commit()
             # LA PELOTA, en el mismo acto: al responsable le aparece en «Mi trabajo» y recibe aviso.
             if not borrador:

@@ -6,7 +6,7 @@ const almacen = new Map();
 let lleno = false;
 globalThis.localStorage = { getItem: k => almacen.get(k) ?? null, setItem: (k, v) => { if (lleno) throw new Error('lleno'); almacen.set(k, v); } };
 const P = await import('../src/utils/marcasPendientes.js');
-const { crearHistorial, cambioEntre, conCambio, vuelveIgual, mismoValor } = await import('../src/utils/historialDeMarcas.js');
+const { crearHistorial, cambioEntre, conCambio, esMia, vuelveIgual, mismoValor } = await import('../src/utils/historialDeMarcas.js');
 
 let bien = 0, mal = 0;
 const ok = (n, c, d = '') => { if (c) bien += 1; else { mal += 1; console.log('  MAL ', n, d); } };
@@ -31,6 +31,10 @@ const enBd = { id: 7, created_by: 'Ana', kind: 'cloud', page: 2, text: null, geo
 igual('la reconoce ya guardada aunque las claves vengan en otro orden', P.yaEsta([enBd], pa)?.id, 7);
 for (const [n, c] of [['otra hoja', { page: 3 }], ['otra persona', { created_by: 'Beto' }], ['otro tipo', { kind: 'rect' }],
   ['otra figura', { geometry: { x: 1, y: 2, w: 3, h: 5 } }], ['otro texto', { text: 'a' }]]) ok(`no la confunde con ${n}`, !P.yaEsta([{ ...enBd, ...c }], pa));
+ok('la de otro que se llama igual no es la mía que se perdió (docs/archivos/40)', !P.yaEsta([{ ...enBd, mia: false }], pa));
+P.apuntarPendiente({ id: 'tmp_8', quien: 'Ana', cuenta: 8, marca: {}, cuerpo });
+igual('en un equipo compartido, la otra Ana no envía las mías', [P.pendientesDe('Ana', 7).map(p => p.id), P.pendientesDe('Ana', 8).map(p => p.id)], [[id], [id, 'tmp_8']]);
+P.tacharPendiente('tmp_8');
 P.tacharPendiente(id);
 igual('tachada, no queda; la del otro sigue', [P.pendientesDe('Ana').length, P.pendientesDe('Beto').length], [0, 1]);
 for (const [e, r] of [[undefined, true], [401, true], [429, true], [500, true], [503, true], [400, false], [403, false], [404, false], [409, false]]) igual(`estado ${e}: se reintenta sola`, P.seReintenta(e), r);
@@ -54,6 +58,10 @@ h = crearHistorial(2); ['a', 'b', 'c'].forEach(x => h.apuntar({ que: 'crear', id
 igual('no crece sin fin', [h.deshacer().id, h.deshacer().id, h.deshacer()], ['c', 'b', null]);
 h.vaciar(); igual('otro documento empieza de cero', h.rehacer(), null);
 h.apuntar({ que: 'crear', id: 'a' }); h.apuntar({ que: 'crear', id: 'b' }); h.olvidar('b'); igual('olvidar una marca', h.ultimo().id, 'a');
+
+// ── De quién es ──
+igual('manda lo que dice el servidor', [esMia({ mia: true, created_by: 'Otro nombre' }, 'Ana'), esMia({ mia: false, created_by: 'Ana' }, 'Ana')], [true, false]);
+igual('con un servidor anterior, el nombre', [esMia({ created_by: 'Ana' }, 'Ana'), esMia({ created_by: 'Beto' }, 'Ana'), esMia({ created_by: '' }, ''), esMia(null, 'Ana')], [true, false, false, false]);
 
 // ── Qué cambió ──
 const m = { id: 1, kind: 'cloud', geometry: { x: 1, y: 2 }, style: { color: '#111111' }, text: null, created_by: 'Ana', created_at: '2026-12-29T10:00:00' };

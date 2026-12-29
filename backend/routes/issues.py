@@ -34,6 +34,7 @@ from flask import Blueprint, g, jsonify, request
 from db import get_db_connection, log_activity, resolve_project_id
 from administracion_de_obra import es_admin_de_obra, guardia_administrativa
 from perimetro_de_obra import guardia_de_obra, guardia_de_recurso
+import autor_de_marca as _autor
 import encargos as _enc
 import flujo_de_issue as iss
 import flujo_de_registro as reg
@@ -775,8 +776,8 @@ def _publicar_marcas_del_borrador(cur, d):
     """Al enviar una observación de documento, se publican las marcas propias que lleva.
 
     Mientras era borrador las marcas seguían siendo borradores de su autor: nadie
-    más tenía que verlas. Envía quien la levantó, y las marcas guardan su NOMBRE
-    (`pdf_markups.created_by`), no su correo.
+    más tenía que verlas. Envía quien la levantó: se publican las suyas
+    (`autor_de_marca`).
     """
     if d['tipo'] != iss.OBSERVACION:
         return []
@@ -789,8 +790,8 @@ def _publicar_marcas_del_borrador(cur, d):
         return []
     cur.execute("""UPDATE pdf_markups SET publicado = TRUE, publicado_en = CURRENT_TIMESTAMP,
                           publicado_por = %s
-                    WHERE id = ANY(%s) AND created_by = %s AND NOT publicado
-                RETURNING id""", (_usuario().get('id'), ids, _usuario().get('name') or ''))
+                    WHERE id = ANY(%s) AND """ + _autor.es_mia_sql() + """ AND NOT publicado
+                RETURNING id""", (_usuario().get('id'), ids, *_autor.de(_usuario())))
     return [r[0] for r in cur.fetchall()]
 
 
@@ -1252,14 +1253,14 @@ def _nombres(cur, nubes):
 
 
 def _marcas(cur, ids):
-    """{markup_id: {page, kind, created_by, version_id}} de esas marcas."""
+    """{markup_id: {page, kind, created_by, mia, version_id}} de esas marcas."""
     if not ids:
         return {}
-    cur.execute("""SELECT id, page, kind, created_by, file_version_id::text, file_node_id::text, geometry
+    cur.execute("""SELECT id, page, kind, created_by, file_version_id::text, file_node_id::text, geometry, created_by_id
                      FROM pdf_markups WHERE id = ANY(%s)""", (list(ids),))
     # `geometria` (en puntos del PDF): para encuadrar la nube al compararla con la versión corregida.
     return {r[0]: {'page': r[1], 'kind': r[2], 'created_by': r[3], 'version_id': r[4], 'documento': r[5],
-                   'geometria': r[6]}
+                   'geometria': r[6], 'mia': _autor.es_mia(r[7], r[3], _usuario())}
             for r in cur.fetchall()}
 
 
@@ -1530,7 +1531,7 @@ def _anadir_nube(cur, d, data, admin, empresa, avisos):
         return jsonify({'error': 'La marca tiene que ser de este plano.'}), 400
     if m.get('kind') != _nub.TIPO_DE_NUBE:
         return jsonify({'error': 'Solo una nube se reparte: dibuja una nube sobre lo que hay que hacer.'}), 400
-    if not admin and m.get('created_by') != (_usuario().get('name') or ''):   # las marcas guardan el NOMBRE de su autor
+    if not admin and not m['mia']:
         return jsonify({'error': 'Añade una nube tuya: dibújala sobre lo que hay que hacer.', 'code': 'NO_PUEDE'}), 403
     nubes = _nubes_de(cur, d)
     if any(x.get('markup_id') == marca for x in nubes):

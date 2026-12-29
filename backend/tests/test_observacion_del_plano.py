@@ -119,7 +119,7 @@ def test_una_observacion_para_todo_el_plano_con_sus_marcas(app, monkeypatch, alt
     assert [e['marca'] for e in ev[1:]] == [3, 4] and ev[1]['pagina'] == 1 and ev[2]['clase'] == 'arrow'
     # Solo se publica el borrador propio (el 3); el 4 ya estaba publicado y es de Luis.
     pub = next(q for q in cur.queries if 'SET publicado = TRUE' in q[0])
-    assert pub[1] == (7, [3], 'Ana') and d['publicadas'] == [3]
+    assert pub[1] == (7, [3], 7, 'Ana') and d['publicadas'] == [3]
     assert alta['encargo'][1]['destino_usuario'] == 9 and conn.committed
     # Solo la NUBE tiene fila (la flecha 4 acompaña sin estado), y nace con la incidencia.
     filas = [q[1] for q in cur.queries if 'INSERT INTO doc_issue_nubes' in q[0]]

@@ -103,4 +103,23 @@ await caso('el enganche entra en la version instalada de pdf.js, una vez', () =>
   const codigo = readFileSync(new URL('../node_modules/pdfjs-dist/build/pdf.worker.mjs', import.meta.url), 'utf8'), con = ponerPregunta(codigo);
   assert.ok(con, 'pdf.js ha cambiado: hay que volver a mirar DONDE_PREGUNTAR'); assert.equal(con.split('AlephiaVentanas').length, 2); assert.equal(ponerPregunta('otra cosa'), null);
 });
+await caso('la fijada a mano: quién, cuándo, cuál había y lo que hay que comprobar', () => {
+  const de = (m) => E.rotuloAMano({ aMano: '≈ 1:100', por: 'Ana Ruiz', fecha: '29 dic 2026', ...m });
+  assert.deepEqual(de({ antes: '≈ 1:50' }), { titulo: '≈ 1:100', detalle: 'a mano · Ana Ruiz, 29 dic 2026 · antes ≈ 1:50', aviso: '' });
+  assert.equal(de({ por: null, fecha: '' }).detalle, 'a mano'); assert.equal(E.rotuloAMano({ aMano: '' }).titulo, 'fijada');
+  assert.equal(de({ versionFijada: 1, otras: 3 }).aviso, 'Es de la V1: compruébala con una cota.');
+  assert.match(de({ otras: 1 }).aviso, /^Una medida/); assert.match(de({ otras: 3 }).aviso, /^3 medidas/);
+  assert.deepEqual(de({ solo: true, versionFijada: 1, antes: '≈ 1:50' }), { titulo: '≈ 1:100', detalle: 'solo para tus medidas', aviso: '' });
+});
+await caso('antes de fijarla se dice para quién vale y qué cifras cambian', () => {
+  assert.match(E.avisoAlFijar({ puedeFijar: false, aMano: '≈ 1:50' }), /solo para tus medidas/); assert.equal(E.avisoAlFijar({ puedeFijar: true }), 'Vale para toda la obra.');
+  assert.equal(E.avisoAlFijar({ puedeFijar: true, aMano: '≈ 1:50', por: 'Ana', dependen: 2 }), 'Vale para toda la obra. Ahora es ≈ 1:50, de Ana. 2 medidas antiguas cambiarán de valor.');
+  assert.doesNotMatch(E.avisoAlFijar({ puedeFijar: true, aMano: '≈ 1:50', dependen: 0 }), /antigua|undefined/);
+});
+await caso('qué medidas llevan otra escala y cuáles dependen de la de la hoja', () => {
+  const e = (units_per_pdf, display_unit, origen = 'mano') => ({ units_per_pdf, display_unit, origen }), m = (escala, kind = 'measure') => ({ kind, style: escala ? { escala } : null });
+  assert.ok(E.mismaEscala(e(0.05, 'm'), e(5, 'cm')) && !E.mismaEscala(e(0.05, 'm'), e(0.1, 'm')) && !E.mismaEscala(null, e(1, 'm')));
+  const marcas = [m(e(0.05, 'm')), m(e(5, 'cm')), m(e(0.1, 'm'), 'area'), m(e(0.1, 'm', 'plano')), m(null), m(null, 'arrow'), m(e(0.1, 'm'), 'arrow')];
+  assert.equal(E.conOtraEscala(marcas, e(0.05, 'm')), 1); assert.equal(E.conOtraEscala(marcas, null), 0); assert.equal(E.dependenDeLaHoja(marcas), 1);
+});
 console.log(`escalasDelPlano · ${casos.length} casos en verde`);

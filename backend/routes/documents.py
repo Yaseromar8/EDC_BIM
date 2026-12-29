@@ -616,8 +616,31 @@ def get_signed_url_json():
 
     url = generate_signed_url(gcs_urn)
     if url:
-        return jsonify({"success": True, "url": url}), 200
+        abierta = _version_abierta(node_id, version_id) if request.args.get('con_version') == '1' and not urn else {}
+        return jsonify({"success": True, "url": url, **abierta}), 200
     return jsonify({"success": False, "error": "Failed to generate signed URL"}), 500
+
+
+def _version_abierta(node_id, version_id):
+    """{version, vigente}, cada una {id, version_number}: qué versión sirve esa URL y cuál es la vigente. La vista rápida lo
+    necesita para que las marcas sean de lo que se está mirando (docs/archivos/41). Si no se sabe, {}: el plano se abre igual."""
+    try:
+        from db import get_db_connection
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""SELECT v.id::text, v.version_number, c.id::text, c.version_number
+                                FROM file_nodes n
+                                JOIN file_versions v ON v.file_node_id = n.id AND v.id = COALESCE(%s::uuid, n.current_version_id)
+                           LEFT JOIN file_versions c ON c.id = n.current_version_id
+                               WHERE n.id = %s::uuid""", (version_id or None, str(node_id)))
+            r = cursor.fetchone()
+    except Exception as e:
+        logger.warning('signed-url: no se pudo leer la version abierta: %s', e)
+        return {}
+    if not r:
+        return {}
+    return {"version": {"id": r[0], "version_number": r[1]},
+            "vigente": {"id": r[2], "version_number": r[3]} if r[2] else None}
 
 
 @documents_bp.route('/api/documents/<int:node_id>', methods=['GET'])

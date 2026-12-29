@@ -1857,6 +1857,7 @@ const ACTIVITY_LABELS = {
   set_status: { label: 'Cambió estado', color: '#507294' },
   promote_version: { label: 'Promovió versión', color: 'var(--accent)' },
   share: { label: 'Compartió', color: 'var(--accent)' },
+  set_plan_scale: { label: 'Fijó la escala del plano', color: '#507294' },
   delete_orphan_photo: { label: 'Purgó foto huérfana', color: '#72706b' },
 };
 

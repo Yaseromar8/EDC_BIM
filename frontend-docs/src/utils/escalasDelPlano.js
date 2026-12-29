@@ -129,6 +129,39 @@ export function escalaDeLaMarca(marca, deLaHoja) {
   return suya && suya.units_per_pdf > 0 && Number.isFinite(suya.units_per_pdf) ? suya : deLaHoja || null;
 }
 
+// ── LA FIJADA A MANO (docs/archivos/41) ──
+const METROS = { m: 1, cm: 0.01, km: 1000, ft: 0.3048 };
+const esMedida = (m) => m.kind === 'measure' || m.kind === 'area';
+/** ¿Es la misma, aunque una esté en centímetros y la otra en metros? */
+export const mismaEscala = (a, b) => !!a && !!b
+  && Math.abs((a.units_per_pdf * METROS[a.display_unit]) / (b.units_per_pdf * METROS[b.display_unit]) - 1) <= 0.01;
+/** Medidas a mano hechas con otra escala que la que se usa ahora: comparan mal entre sí. */
+export const conOtraEscala = (marcas, enUso) => (enUso ? marcas.filter(m => esMedida(m) && m.style?.escala?.origen === 'mano'
+  && !mismaEscala(m.style.escala, enUso)).length : 0);
+/** Medidas antiguas, sin escala propia: si se cambia la de la hoja, cambia su cifra. */
+export const dependenDeLaHoja = (marcas) => marcas.filter(m => esMedida(m) && !(m.style?.escala?.units_per_pdf > 0)).length;
+
+const pocas = (n, una, varias) => (n === 1 ? una : `${n} ${varias}`);
+
+/** «Escala 1:100, a mano · Ana Ruiz, 29/12/2026 · antes 1:50.» y lo que haya que comprobar antes de fiarse. */
+export function rotuloAMano({ aMano, solo, por, fecha, antes, versionFijada, otras }) {
+  const quien = [por, fecha].filter(Boolean).join(', ');
+  return {
+    titulo: aMano || 'fijada',
+    detalle: solo ? 'solo para tus medidas' : ['a mano', quien, antes && `antes ${antes}`].filter(Boolean).join(' · '),
+    aviso: versionFijada && !solo ? `Es de la V${versionFijada}: compruébala con una cota.`
+      : otras ? pocas(otras, 'Una medida usa otra escala.', 'medidas usan otra escala.') : '',
+  };
+}
+
+/** Al fijarla: para quién vale, qué escala había y qué cifras cambian. */
+export function avisoAlFijar({ puedeFijar, aMano, por, dependen }) {
+  if (!puedeFijar) return 'Vale solo para tus medidas: la del plano la fija quien puede editar en esta carpeta.';
+  if (!aMano) return 'Vale para toda la obra.';
+  return `Vale para toda la obra. Ahora es ${aMano}${por ? `, de ${por}` : ''}.${dependen
+    ? ` ${pocas(dependen, 'Una medida antigua cambiará', 'medidas antiguas cambiarán')} de valor.` : ''}`;
+}
+
 export const medidaDelPlano = (marca) => marca?.style?.escala?.origen === 'plano' && Array.isArray(marca.style.escala.caja);
 
 /** Una medida tomada con la escala de su dibujo no puede moverse a otro: seguiria con la escala del primero. */

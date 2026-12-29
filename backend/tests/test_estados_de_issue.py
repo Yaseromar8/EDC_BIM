@@ -186,7 +186,7 @@ def test_enviar_el_borrador_lo_abre_publica_sus_marcas_y_avisa(app, monkeypatch,
     r = app.test_client().post('/api/issues/55/enviar')
     assert r.status_code == 200 and _estado_escrito(cur) == ['Abierto']
     pub = next(q for q in cur.queries if 'UPDATE pdf_markups' in q[0])
-    assert pub[1] == (ANA, [3, 4], 'Ana')                          # las marcas guardan el NOMBRE de su autor
+    assert pub[1] == (ANA, [3, 4], ANA, 'Ana')                     # solo las suyas: por la cuenta (57)
     (args, kw), = pelota['abiertos']
     assert kw['destino_usuario'] == LUIS
 

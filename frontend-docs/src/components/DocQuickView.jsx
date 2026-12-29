@@ -42,6 +42,8 @@ export default function DocQuickView({ file, projectPrefix, onClose,
         </div>
         <div style={{ flex: 1, position: 'relative', background: '#f1f0e8', minHeight: 0 }}>
           {isPdf && <PDFViewer url={file.url} fileName={file.name} nodeId={file.nodeId || null} versionId={file.versionId || null}
+                               versionDeLasMarcas={file.version || null} versionVigente={file.vigente || null}
+                               onIrAVersion={file.irAVersion || null}
                                projectPrefix={projectPrefix} hideTitle
                                versionLabel={versionLabel} versionInfo={versionInfo} />}
           {isImage && (

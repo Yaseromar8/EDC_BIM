@@ -1,7 +1,7 @@
 /**
  * LA ESCALA, AL MEDIR (docs/archivos/36): los recuadros de cada dibujo con la suya, y la barra que dice con cual se mide.
  */
-import { textoDeEscala, rotuloDeVentana, escalasDistintas } from '../utils/escalasDelPlano';
+import { textoDeEscala, rotuloDeVentana, escalasDistintas, rotuloAMano } from '../utils/escalasDelPlano';
 
 const AZUL = '#507294';
 const S = {
@@ -39,16 +39,17 @@ const AVISOS = {
 
 /**
  * `modo`: 'leyendo' · 'plano' (cada dibujo con la suya) · 'falta' (hay que fijarla a mano) · 'mano' (fijada).
- * `aMano`: la fijada a mano, ya escrita, o ''.
+ * `aMano`: la fijada a mano, ya escrita, o ''. `manual`: el resto de lo que se sabe de ella (`rotuloAMano`).
  */
-export function BarraDeEscala({ modo, ventanas, activa, aviso, alturas, onAlturas, aMano, conPlano, puedeCancelar, onAMano, onDelPlano, onCambiar, onCancelar, ...resto }) {
-  const alerta = modo === 'falta' || !!aviso;
+export function BarraDeEscala({ modo, ventanas, activa, aviso, alturas, onAlturas, aMano, manual = {}, conPlano, puedeCancelar, onCompartida, onAMano, onDelPlano, onCambiar, onCancelar, ...resto }) {
+  const mano = rotuloAMano({ aMano, ...manual });
+  const alerta = modo === 'falta' || !!aviso || (modo === 'mano' && !!mano.aviso);
   const distintas = modo === 'plano' ? escalasDistintas(ventanas) : [];
   return (
     <div {...resto} role="status" style={{ ...S.barra, background: alerta ? '#f6efe2' : '#faf9f5', color: alerta ? '#734500' : '#141413' }}>
       {modo === 'leyendo' && <span>Leyendo la escala del plano…</span>}
       {modo === 'falta' && <span>Primero la escala: marca dos puntos de una cota del dibujo que vas a medir.</span>}
-      {modo === 'mano' && <span>Escala {aMano || 'fijada'}, fijada a mano</span>}
+      {modo === 'mano' && <span>Escala <b>{mano.titulo}</b>, {mano.detalle}.{mano.aviso && ` ${mano.aviso}`}</span>}
       {modo === 'plano' && (
         <span>
           {aviso ? AVISOS[aviso]
@@ -68,6 +69,7 @@ export function BarraDeEscala({ modo, ventanas, activa, aviso, alturas, onAltura
       )}
       {(modo === 'plano' || modo === 'leyendo') && <button type="button" onClick={onAMano} style={S.boton}>{aMano ? `Usar la fijada a mano (${aMano})` : 'Fijar a mano'}</button>}
       {modo === 'mano' && <button type="button" onClick={onCambiar} style={S.boton}>Cambiar</button>}
+      {modo === 'mano' && onCompartida && <button type="button" onClick={onCompartida} style={S.boton}>Usar la de la obra</button>}
       {(modo === 'mano' || modo === 'falta') && conPlano && <button type="button" onClick={onDelPlano} style={S.boton}>Usar la del plano</button>}
       {modo === 'falta' && puedeCancelar && <button type="button" onClick={onCancelar} style={S.boton}>Cancelar</button>}
     </div>

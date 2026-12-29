@@ -34,11 +34,12 @@ async function buscarla(API, p) {
 // Dos pestañas no reenvían a la vez la misma.
 const deUnaEnUna = (hacer) => (navigator.locks ? navigator.locks.request('alephia-marcas', { ifAvailable: true }, (c) => (c ? hacer() : null)) : hacer());
 
-export default function useMarcasSinGuardar({ API, quien, nodeId, versionId, activo, alGuardarse }) {
-  const [lista, setLista] = useState(() => (activo ? pendientesDe(quien) : NADA));
-  const [deQuien, setDeQuien] = useState(quien);
-  if (activo && deQuien !== quien) { setDeQuien(quien); setLista(pendientesDe(quien)); }
-  const ver = useCallback(() => setLista(pendientesDe(quien)), [quien]);
+export default function useMarcasSinGuardar({ API, quien, cuenta, nodeId, versionId, activo, alGuardarse }) {
+  const [lista, setLista] = useState(() => (activo ? pendientesDe(quien, cuenta) : NADA));
+  const persona = `${cuenta ?? ''}·${quien}`;
+  const [deQuien, setDeQuien] = useState(persona);
+  if (activo && deQuien !== persona) { setDeQuien(persona); setLista(pendientesDe(quien, cuenta)); }
+  const ver = useCallback(() => setLista(pendientesDe(quien, cuenta)), [quien, cuenta]);
   const avisar = useRef(alGuardarse);
   useEffect(() => { avisar.current = alGuardarse; });
 
@@ -53,13 +54,13 @@ export default function useMarcasSinGuardar({ API, quien, nodeId, versionId, act
   }, [ver]);
 
   const enviar = useCallback(async (marca, cuerpo) => {
-    apuntarPendiente({ id: marca.id, quien, marca, cuerpo, enviando: Date.now() });
+    apuntarPendiente({ id: marca.id, quien, cuenta, marca, cuerpo, enviando: Date.now() });
     ver();
     return resolver(marca.id, await mandar(API, { cuerpo }));
-  }, [API, quien, ver, resolver]);
+  }, [API, quien, cuenta, ver, resolver]);
 
   const reintentar = useCallback((aMano = false) => deUnaEnUna(async () => {
-    for (const { id } of pendientesDe(quien)) {
+    for (const { id } of pendientesDe(quien, cuenta)) {
       const p = pendiente(id);
       if (!p || !leToca(p, Date.now(), aMano)) continue;
       cambiarPendiente(id, { enviando: Date.now() });
@@ -69,7 +70,7 @@ export default function useMarcasSinGuardar({ API, quien, nodeId, versionId, act
       if (r.luego) break;            // sigue sin haber servidor: las demás, después
     }
     ver();
-  }), [API, quien, ver, resolver]);
+  }), [API, quien, cuenta, ver, resolver]);
 
   /** Quitarla: si viaja, o si pudo llegar sin que se supiera, se borrará del servidor. */
   const descartar = useCallback((id) => {

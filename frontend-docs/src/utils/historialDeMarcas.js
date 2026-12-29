@@ -48,13 +48,16 @@ export const conCambio = (m, c) => ({ ...m,
   style: { ...(m.style || {}), ...(c.color ? { color: c.color } : {}), ...(c.estilo || {}),
     ...(c.estilo?.relleno === 'ninguno' ? { relleno: undefined } : {}) } });
 
+/** ¿Es mía? Lo dice el servidor, por la cuenta (docs/archivos/40). Si aún no lo dice, el nombre, como antes. */
+export const esMia = (m, quien) => (m ? m.mia ?? (!!quien && m.created_by === quien) : false);
+
 /**
  * ¿Se puede suprimir y hacer que vuelva IGUAL? El servidor la borra de verdad y al volver nace otra: sin comentarios,
  * referencias, fotos, encargo ni publicación, y un sello diría la fecha de hoy. Con algo de eso, no: se pregunta antes.
  */
 export function vuelveIgual(m, quien, ahora = new Date()) {
   const s = m.style || {};
-  if (!quien || m.created_by !== quien || m.publicado || m.observacion || m.nube) return false;
+  if (!esMia(m, quien) || m.publicado || m.observacion || m.nube) return false;
   if ([s.comentarios, m.citas, s.citas, m.fotos, s.fotos].some(l => l?.length)) return false;
   return m.kind !== 'sello' || new Date(m.created_at).toDateString() === ahora.toDateString();
 }
