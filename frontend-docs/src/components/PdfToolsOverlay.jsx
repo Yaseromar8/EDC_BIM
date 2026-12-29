@@ -4,7 +4,9 @@
 import React, { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
 import toast from 'react-hot-toast';
 import { API } from '../utils/helpers';
+import { createPortal } from 'react-dom';
 import { apiFetch } from '../utils/apiFetch';
+import { useMarcoDelLector } from '../utils/contextoDelLector';
 import { PanelDeMarca, DialogoDeSello } from './MarcaConEnlace';
 import BarraDeMarca from './BarraDeMarca';
 import ObservacionesDelPlano from './ObservacionesDelPlano';
@@ -141,13 +143,23 @@ function conTirador(g, i, p) {
   return g;
 }
 
+// Lo que va en el marco sigue colgando de la hoja para React: sin esto, pulsarlo arrastraria el plano.
+const parar = (e) => e.stopPropagation();
+const AISLADO = { onMouseDown: parar, onPointerDown: parar, onDoubleClick: parar };
+
 export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, tool, setTool, color, userName,
                                          versionDeLasMarcas = null, versionVigente = null, onIrAVersion = null,
                                          seleccion = SIN_SELECCION, despachar = () => {}, onIrAPagina = null,
                                          onObservacionesDelPlano = null, nombreDelDocumento = '',
-                                         alGuardarMarca = null }) {
-  const [markups, setMarkups] = useState([]);          // todos los del documento
-  const [calibrations, setCalibrations] = useState({}); // { page: {units_per_pdf, display_unit} }
+                                         alGuardarMarca = null,
+                                         // LECTURA SEGUIDA (docs/archivos/33): `alTenerDatos` cuenta lo que hay en todas las
+                                         // páginas; con `datos` esta capa solo pinta las de una página vecina, sin pedir ni
+                                         // tocar nada. `enCursoRef` dice si hay algo a medias en la hoja.
+                                         datos = null, alTenerDatos = null, enCursoRef = null }) {
+  const [propias, setMarkups] = useState([]);          // todos los del documento
+  const markups = datos?.markups || propias;
+  const [calibracionesPropias, setCalibrations] = useState({}); // { page: {units_per_pdf, display_unit} }
+  const calibrations = datos?.calibrations || calibracionesPropias;
   const [draft, setDraft] = useState(null);            // figura en construcción
   const [textDraft, setTextDraft] = useState(null);    // { px, py } posición de input de texto
   const [calibAsk, setCalibAsk] = useState(null);      // { p1, p2 } pidiendo distancia real
@@ -166,7 +178,9 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   const [vuelta, setVuelta] = useState(0);
   // LOS PINES (2-nov-2026, docs/archivos/21): las incidencias del plano con su punto en la hoja; el que se está
   // levantando (fantasma, gris) y el pedido al panel del plano (abrir el alta con un pin, o una incidencia).
-  const [obsPlano, setObsPlano] = useState([]);
+  const [obsPropias, setObsPlano] = useState([]);
+  const obsPlano = datos?.obsPlano || obsPropias;
+  useEffect(() => { alTenerDatos?.({ markups, calibrations, obsPlano }); }, [alTenerDatos, markups, calibrations, obsPlano]);
   const [pinPendiente, setPinPendiente] = useState(null);
   const [abiertaDelPlano, setAbiertaDelPlano] = useState(null);
   // Lo que cambia en las nubes (en la barra o en el panel) se ve en la hoja: se vuelven a pedir sus marcas.
@@ -181,11 +195,14 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   const versionId = versionDeLasMarcas?.id || null;
   const vigenteId = versionVigente?.id || null;
   const enVigente = !versionId || !vigenteId || String(versionId) === String(vigenteId);
+  const marco = useMarcoDelLector();
   const svgRef = useRef(null);
   const draftRef = useRef(null);
   draftRef.current = draft;
   // La marca que se está moviendo o redimensionando: { id, indice (tirador, o null = mover), desde, geo0, geo }.
   const [arrastre, setArrastre] = useState(null);
+
+  useEffect(() => { if (enCursoRef) enCursoRef.current = !!(draft || textDraft || calibAsk || selloEn || arrastre); });
 
   const vp = vpInfo?.vp;
   const cal = calibrations[String(page)];
@@ -927,7 +944,20 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   };
 
   const marcaElegida = elegida != null ? markups.find(m => m.id === elegida) : null;
+  // AVISOS Y DIALOGOS EN EL MARCO DEL LECTOR, no en la hoja (24-dic-2026, docs/archivos/33): con zoom puesto quedaban fuera de
+  // la vista --y el de la escala, al enfocarse solo, se llevaba el plano a su esquina-- y en una hoja pequeña la tapaban
+  // y se tragaban los clics.
+  const enMarco = (aviso) => (marco ? createPortal(aviso, marco) : aviso);
   const interactive = tool !== 'pan';
+  if (datos) {
+    return (
+      <svg ref={svgRef} className="pdf-marcas-vecina" viewBox={`0 0 ${vpInfo.w} ${vpInfo.h}`} preserveAspectRatio="none" aria-hidden="true" inert>
+        {pageMarkups.map(renderMarkup)}
+        {renderEnlaces()}
+        {renderPines()}
+      </svg>
+    );
+  }
   return (
     // zIndex 9: por encima de las teselas del lector (CapaMosaico, 8), que si no
     // taparian las marcas.
@@ -956,8 +986,8 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
 
       {/* MARCAS DE OTRAS VERSIONES (36): en la vigente, cuántas hay en las anteriores y un salto para verlas;
           en una anterior, que lo que se ve es de esa versión. Discreto, arriba al centro. */}
-      {(enOtras.length > 0 || !enVigente) && !calibAsk && (
-        <div className="marcas-version" role="status">
+      {(enOtras.length > 0 || !enVigente) && !calibAsk && !midiendo && enMarco(
+        <div className="marcas-version" role="status" {...AISLADO}>
           {!enVigente
             ? <span>Marcas de la <b>V{versionDeLasMarcas?.version_number}</b>, que no es la vigente.</span>
             : <span>{enOtras.reduce((s, v) => s + v.marcas, 0) === 1 ? 'Hay 1 marca' : `Hay ${enOtras.reduce((s, v) => s + v.marcas, 0)} marcas`} en versiones anteriores:</span>}
@@ -967,14 +997,14 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
               V{v.version_number} <small>{v.marcas}</small>
             </button>
           ))}
-        </div>
+        </div>,
       )}
 
       {/* LA LEYENDA DEL PLANO (doc 23 §6.4): quién es cada color, en el marco del lector. */}
       <LeyendaDeNubes marcas={markups} />
 
       {/* El panel de la marca elegida: referencias, fotos, sello, publicar y borrar. */}
-      {marcaElegida && marcaElegida.kind !== 'foto' && (() => {
+      {marcaElegida && marcaElegida.page === page && marcaElegida.kind !== 'foto' && (() => {
         // EL MENÚ DE LA MARCA (2-nov-2026, como ACC): junto a la marca, no un panel. Encima de su caja, o debajo si no
         // cabe; dentro de la hoja.
         const k = cajaDe(marcaElegida);
@@ -1043,8 +1073,8 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
       })()}
 
       {/* Diálogo de calibración */}
-      {calibAsk && (
-        <div style={{ position: 'absolute', top: 16, left: '50%', transform: 'translateX(-50%)', background: '#faf9f5', color: '#141413', padding: '10px 14px', border: '1px solid #cfcabb', borderRadius: 4, boxShadow: '0 2px 8px rgba(20,20,19,0.12)', display: 'flex', alignItems: 'center', gap: 8, zIndex: 50 }}>
+      {calibAsk && enMarco(
+        <div {...AISLADO} style={{ position: 'absolute', top: 16, left: '50%', transform: 'translateX(-50%)', background: '#faf9f5', color: '#141413', padding: '10px 14px', border: '1px solid #cfcabb', borderRadius: 4, boxShadow: '0 2px 8px rgba(20,20,19,0.12)', display: 'flex', alignItems: 'center', gap: 8, zIndex: 50 }}>
           <span style={{ fontSize: 14 }}>Distancia real entre los dos puntos:</span>
           <input id="calib-input" autoFocus type="number" step="any" placeholder="10.00"
             style={{ width: 90, padding: '5px 8px', borderRadius: 3, border: '1px solid #cfcabb', background: '#fff', color: '#141413', fontSize: 14 }}
@@ -1055,12 +1085,12 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
           <button onClick={() => confirmCalibration(parseFloat(document.getElementById('calib-input').value), document.getElementById('calib-unit').value)}
             style={{ background: '#141413', border: 'none', color: '#fff', padding: '6px 14px', borderRadius: 3, fontWeight: 600, cursor: 'pointer', fontSize: 14 }}>Fijar escala</button>
           <button onClick={() => { setCalibAsk(null); setRecalibrar(false); }} aria-label="Cancelar" style={{ background: 'transparent', border: '1px solid #cfcabb', color: '#52524d', padding: '6px 10px', borderRadius: 3, cursor: 'pointer', fontSize: 14 }}>Cancelar</button>
-        </div>
+        </div>,
       )}
 
       {/* LA ESCALA, AL MEDIR: si falta, qué hacer; si está, cuál es y «Cambiar». */}
-      {midiendo && !calibAsk && (
-        <div style={{ position: 'absolute', top: 12, left: 12, zIndex: 40, display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: '1px solid #cfcabb', borderRadius: 4, background: faltaEscala ? '#f6efe2' : '#faf9f5', color: faltaEscala ? '#734500' : '#141413', fontSize: 13 }}>
+      {midiendo && !calibAsk && enMarco(
+        <div {...AISLADO} style={{ position: 'absolute', top: 12, left: '50%', transform: 'translateX(-50%)', width: 'max-content', maxWidth: 'min(480px, 60%)', zIndex: 40, display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: '1px solid #cfcabb', borderRadius: 4, background: faltaEscala ? '#f6efe2' : '#faf9f5', color: faltaEscala ? '#734500' : '#141413', fontSize: 13 }}>
           {faltaEscala
             ? <span>Primero la escala: marca dos puntos de una distancia conocida (por ejemplo, la escala gráfica del plano).</span>
             : <><span>Escala {escalaLegible(cal.units_per_pdf, cal.display_unit) || 'fijada'}</span>
@@ -1068,12 +1098,12 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
                   style={{ padding: '2px 8px', border: '1px solid #cfcabb', borderRadius: 3, background: '#fff', color: '#141413', fontSize: 13, cursor: 'pointer' }}>Cambiar</button></>}
           {recalibrar && cal && <button type="button" onClick={() => { setDraft(null); setRecalibrar(false); }}
             style={{ padding: '2px 8px', border: '1px solid #cfcabb', borderRadius: 3, background: '#fff', color: '#52524d', fontSize: 13, cursor: 'pointer' }}>Cancelar</button>}
-        </div>
+        </div>,
       )}
 
       {/* Barra de estado: totales de la página */}
-      {(pageMarkups.length > 0 || draft) && (
-        <div style={{ position: 'absolute', bottom: 10, left: '50%', transform: 'translateX(-50%)', background: '#faf9f5', color: '#141413', border: '1px solid #cfcabb', padding: '5px 12px', borderRadius: 4, fontSize: 13, display: 'flex', gap: 14, pointerEvents: 'none', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+      {(pageMarkups.length > 0 || draft) && enMarco(
+        <div style={{ position: 'absolute', bottom: 12, left: 12, zIndex: 40, background: '#faf9f5', color: '#141413', border: '1px solid #cfcabb', padding: '5px 12px', borderRadius: 4, fontSize: 13, display: 'flex', gap: 14, pointerEvents: 'none', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
           <span>{cal ? `Escala ${escalaLegible(cal.units_per_pdf, cal.display_unit) || 'fijada'}` : 'Sin escala'}</span>
           {countTotal > 0 && <span>Conteo: <b>{countTotal}</b></span>}
           {(() => {
@@ -1088,7 +1118,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
             const tot = as.reduce((s, m) => s + polyArea(m.geometry.points), 0) * cal.units_per_pdf * cal.units_per_pdf;
             return <span>Σ Áreas: <b>{fmt(tot)} {cal.display_unit}²</b></span>;
           })()}
-        </div>
+        </div>,
       )}
     </div>
   );

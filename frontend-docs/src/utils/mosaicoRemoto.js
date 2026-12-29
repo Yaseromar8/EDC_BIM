@@ -11,6 +11,7 @@
 import { apiFetch } from './apiFetch';
 import { API } from './helpers';
 import { crearFuente } from './fuenteDeMosaico';
+import { crearAlmacen } from './almacenDeMosaicos';
 
 async function preguntar(cuerpo, timeoutMs) {
   try {
@@ -28,6 +29,17 @@ async function preguntar(cuerpo, timeoutMs) {
   }
 }
 
+const almacen = crearAlmacen({
+  crear: (nodeId, versionId) => crearFuente({ node_id: nodeId || null, version_id: versionId || null }, preguntar),
+  // La tesela se queda en la cache del navegador: su URL es la misma que pondra la capa, y el objeto no cambia nunca.
+  cargarImagen: (url) => { const img = new Image(); img.decoding = 'async'; img.src = url; },
+});
+
 export function fuenteRemota(nodeId, versionId) {
-  return crearFuente({ node_id: nodeId || null, version_id: versionId || null }, preguntar);
+  return almacen.dar(nodeId, versionId);
+}
+
+/** La hoja entera de una lamina que quiza se abra enseguida (la de al lado). Si falla, se abre como siempre. */
+export function adelantarMosaico(nodeId, versionId = null) {
+  return almacen.adelantar(nodeId, versionId).catch(() => 0);
 }

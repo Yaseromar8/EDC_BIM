@@ -77,5 +77,20 @@ await test('la busqueda global sigue ensenando la version junto al nombre', () =
     assert.match(s, /preview\.versionLabel/);
 });
 
+await test('la version viaja hasta el lector: la imagen de espera es la de ESA version', () => {
+    // Sin ella, al abrir la v1 en una revision se veia la vigente hasta que llegaba el PDF.
+    assert.equal(previsualizacion({ node_id: 'n1', name: 'A.pdf', version_id: 'v1' }, 'u').versionId, 'v1');
+    assert.equal(previsualizacion({ node_id: 'n1', name: 'A.pdf' }, 'u').versionId, null);
+    assert.match(fuente('components/DocQuickView.jsx'), /<PDFViewer[^>]*versionId=\{file\.versionId \|\| null\}/);
+    assert.match(fuente('components/IssueModule.jsx'), /<PDFViewer[^>]*versionId=\{previewFile\.versionId \|\| null\}/);
+    assert.match(fuente('components/panels/VersionPanel.jsx'), /versionId: v\.id/);
+});
+
+await test('la busqueda global abre con el lector de la casa, no con el visor de Chrome', () => {
+    const s = fuente('components/BusquedaGlobalModule.jsx');
+    assert.match(s, /<DocQuickView file=\{preview\}/);
+    assert.doesNotMatch(s, /<iframe\s+title/);
+});
+
 console.log(JSON.stringify({ banco: 'vistaPrevia', pass, fail }));
 process.exit(fail ? 1 : 0);

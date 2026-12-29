@@ -595,7 +595,8 @@ const IssueModule = ({ project, API, user, isAdmin, cfg }) => {
           // Red Line se previsualizaba -- caian todos en «vista previa no
           // disponible para este tipo de archivo».
           setPreviewFile({ name: (adj.name || ''), etiqueta, url: data.url,
-                           nodeId: adj.node_id || adj.id || null });
+                           nodeId: adj.node_id || adj.id || null,
+                           versionId: (adj.node_id && adj.version_id) || null });
         } else {
           toast.error('Error: ' + (data.error || 'No se pudo generar la URL.'));
         }
@@ -1549,7 +1550,7 @@ const IssueModule = ({ project, API, user, isAdmin, cfg }) => {
               <div style={{ flex: 1, position: 'relative', background: '#f1f0e8', overflow: 'hidden' }}>
                 {isPdf && (
                   <PDFViewer url={previewFile.url} fileName={previewFile.name}
-                    nodeId={previewFile.nodeId || null} projectPrefix={projectPrefix} />
+                    nodeId={previewFile.nodeId || null} versionId={previewFile.versionId || null} projectPrefix={projectPrefix} />
                 )}
                 {isImage && (
                   <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>

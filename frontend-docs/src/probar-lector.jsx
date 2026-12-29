@@ -37,6 +37,11 @@ const PLANOS = [
   { id: 'p', name: 'plano-P.pdf', gcs_urn: 'urn-p', url: '/_probar/plano-P.pdf' },
 ];
 
+// `?doc=/real/<fichero>.pdf`: abre ESE documento (24-dic-2026). Lo sirve el servidor de medicion con rangos,
+// como el almacen; sirve para medir con los PDF pesados de verdad sin copiarlos al repositorio.
+const DOC = new URLSearchParams(window.location.search).get('doc');
+if (DOC) PLANOS.push({ id: 'x', name: DOC.split('/').pop(), gcs_urn: 'urn-x', url: DOC });
+
 // P1 · que vista previa sirve el banco: ?vista=2000 (por defecto), 1600, 2600,
 // 3200, 2000webp, o `off` para medir el lector tal como esta hoy.
 const VISTA = new URLSearchParams(window.location.search).get('vista') || '2000';
@@ -77,7 +82,7 @@ const EMPIEZA_VACIO = new URLSearchParams(window.location.search).get('inicial')
 
 // Con `?mosaico=1` el banco arranca YA en la lamina pesada (plano-P): es la
 // unica que tiene mosaico preparado y es la que se quiere mirar.
-const INICIAL = MOSAICO ? PLANOS.findIndex(p => p.id === 'p') : 0;
+const INICIAL = DOC ? PLANOS.length - 1 : MOSAICO ? PLANOS.findIndex(p => p.id === 'p') : 0;
 
 const PDF_RETRASADO = MS_URL_FIRMADA > 1500;   // apertura en frio simulada
 
@@ -268,7 +273,7 @@ window.fetch = (entrada, opciones) => {
   const dir = typeof entrada === 'string' ? entrada : (entrada && entrada.url) || '';
   if (dir.includes('/api/docs/mosaico')) return rutaDelMosaico(opciones);
   if (dir.includes('/api/pdf/markups')) {
-    return Promise.resolve(new Response(JSON.stringify({ success: true, markups: MARCAS_DEL_BANCO }),
+    return Promise.resolve(new Response(JSON.stringify({ success: true, markups: window.__marcas || MARCAS_DEL_BANCO }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }));
   }
   if (dir.includes('/api/pdf/calibration')) {
@@ -279,7 +284,7 @@ window.fetch = (entrada, opciones) => {
   // firmada (500 ms, medido en produccion). Solo la lamina pesada tiene.
   if (dir.includes('/api/docs/vista-previa/url')) {
     const nodo = (() => { try { return JSON.parse(opciones && opciones.body).node_id; } catch { return null; } })();
-    const url = nodo === 'banco-p' ? FICHERO_DE_VISTA : null;
+    const url = nodo === 'banco-p' ? FICHERO_DE_VISTA : (window.__vista || null);
     return new Promise(resolve => setTimeout(() => resolve(new Response(
       JSON.stringify({ success: true, url, pendiente: false }),
       { status: 200, headers: { 'Content-Type': 'application/json' } })), MS_URL_FIRMADA));

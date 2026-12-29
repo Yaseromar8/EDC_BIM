@@ -48,6 +48,7 @@ export default function VersionPanel({
         url,
         name: versionTarget.name,
         nodeId: null, // versión histórica: solo lectura, sin herramientas de anotación
+        versionId: v.id, // la imagen de espera y los mosaicos de ESTA versión
       },
       versionLabel: `V${v.version_number || 1}`,
       versionInfo: `Cargado por ${v.updated_by || '—'}${v.updated ? ` · ${formatDate(v.updated)}` : ''}`,

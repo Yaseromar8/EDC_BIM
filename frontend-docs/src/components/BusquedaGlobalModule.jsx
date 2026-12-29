@@ -21,6 +21,7 @@ import toast from 'react-hot-toast';
 import { API } from '../utils/helpers';
 import { apiFetch } from '../utils/apiFetch';
 import useDocPreview from '../hooks/useDocPreview';
+import DocQuickView from './DocQuickView';
 // El estado se pinta con el VOCABULARIO COMUN, no con un mapa propio. La
 // primera version de esta pantalla se invento sus colores y lo cazo
 // `test_ningun_modulo_se_inventa_el_color_de_un_estado`: el mismo estado se
@@ -166,37 +167,10 @@ export default function BusquedaGlobalModule({ project }) {
         </>
       )}
 
+      {/* EL MISMO LECTOR QUE EN ARCHIVOS. Aqui habia un <iframe> con el visor de Chrome, que no enseña nada hasta tener
+          el PDF: con una lamina de 72 MB, la ventana se quedaba negra. */}
       {preview && (
-        <div
-          onClick={e => { if (e.target === e.currentTarget) cerrar(); }}
-          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)',
-                   backdropFilter: 'blur(4px)', zIndex: 10000, display: 'flex',
-                   alignItems: 'center', justifyContent: 'center' }}>
-          <div style={{ background: '#fff', borderRadius: 12, width: '85vw',
-                        height: '85vh', maxWidth: 1200, maxHeight: 900,
-                        display: 'flex', flexDirection: 'column',
-                        boxShadow: '0 20px 60px rgba(0,0,0,.3)' }}>
-            <div style={{ display: 'flex', alignItems: 'center',
-                          justifyContent: 'space-between', padding: '12px 16px',
-                          borderBottom: '1px solid #f1f0e8' }}>
-              <div style={{ fontWeight: 600, fontSize: 14 }}>
-                {preview.name}
-                {preview.versionLabel && (
-                  <span style={{ color: '#72706b', fontWeight: 400 }}> · {preview.versionLabel}</span>
-                )}
-              </div>
-              <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                <a href={preview.url} target="_blank" rel="noreferrer"
-                   style={{ fontSize: 13, color: 'var(--accent)' }}>Abrir aparte</a>
-                <button onClick={cerrar}
-                        style={{ border: 'none', background: 'none', fontSize: 20,
-                                 cursor: 'pointer', color: '#72706b' }}>×</button>
-              </div>
-            </div>
-            <iframe title={preview.name} src={preview.url}
-                    style={{ flex: 1, border: 'none', borderRadius: '0 0 12px 12px' }} />
-          </div>
-        </div>
+        <DocQuickView file={preview} versionLabel={preview.versionLabel} projectPrefix={obra} onClose={cerrar} />
       )}
     </div>
   );

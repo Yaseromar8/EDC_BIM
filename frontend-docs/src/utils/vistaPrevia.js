@@ -18,6 +18,9 @@ export function previsualizacion(it, url) {
     versionLabel: etiquetaDeVersion(it),
     url,
     nodeId: it ? it.node_id : undefined,
+    // La imagen de espera y los mosaicos se piden POR VERSION: sin esto, al abrir una version anterior el lector
+    // enseñaba los de la vigente hasta que llegaba el PDF.
+    versionId: (it && it.version_id) || null,
   };
 }
 

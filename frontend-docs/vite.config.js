@@ -1,6 +1,7 @@
 /* global process */   // este fichero corre en Node: `process` existe aqui
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import fotosDelPdf from './vite-fotos-del-pdf.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,7 +27,10 @@ for (const carpeta of ['wasm', 'cmaps', 'standard_fonts']) {
 }
 
 export default defineConfig(({ command }) => ({
-  plugins: [react()],
+  plugins: [react(), fotosDelPdf()],
+
+  // El trabajador de pdf.js (src/utils/trabajadorPdf.js), con su enganche para las fotos.
+  worker: { format: 'es', plugins: () => [fotosDelPdf()] },
 
   // QUE COMMIT ESTA DESPLEGADO, legible desde fuera.
   //
@@ -61,7 +65,8 @@ export default defineConfig(({ command }) => ({
   //
   // Solo afecta al servidor de desarrollo: `optimizeDeps` no interviene en la
   // construccion de produccion.
-  optimizeDeps: { entries: ['index.html', 'probar-lector.html'] },
+  // El trabajador de pdf.js, tal cual: empaquetado antes, no se le pondria el enganche (vite-fotos-del-pdf.js).
+  optimizeDeps: { entries: ['index.html', 'probar-lector.html'], exclude: ['pdfjs-dist/build/pdf.worker.mjs'] },
 
   // LAS PRIMITIVAS COMPARTIDAS VIVEN FUERA DE ESTA APP, Y REACT NO LAS ALCANZA.
   //

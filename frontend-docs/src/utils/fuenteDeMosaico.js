@@ -45,6 +45,14 @@ export function crearFuente(documento, preguntar, ajustes = {}) {
   let cola = { z: null, teselas: [], avisar: null };
   let reloj = null;
   let preparados = new Set();   // niveles que el servidor ya tiene enteros
+  let leido = null;             // el manifiesto, si ya llego
+  let leyendo = null;           // la pregunta en el aire: quien lo adelanta y quien lo abre comparten una
+  const preguntarManifiesto = () => {
+    if (!leyendo) {
+      leyendo = Promise.resolve(preguntar(documento, 20000)).finally(() => { leyendo = null; });
+    }
+    return leyendo;
+  };
 
   const clave = (z, x, y) => `${z}/${x}_${y}`;
   const agotada = (k) => (fallos.get(k) || 0) >= A.maxFallos;
@@ -80,12 +88,14 @@ export function crearFuente(documento, preguntar, ajustes = {}) {
     // El manifiesto, o null si esa versión no tiene (no es un PDF, o falló).
     // `sigue()` dice si el lector sigue mirando este documento.
     async manifiesto(sigue) {
+      if (leido) return sigue() ? leido : null;
       for (let i = 0; i <= A.reintentosSiSePrepara; i += 1) {
-        const d = await preguntar(documento, 20000);
+        const d = await preguntarManifiesto();
         if (!sigue() || !d) return null;
         if (d.manifiesto) {
           Object.entries(d.urls || {}).forEach(([k, v]) => urls.set(k, v));
           preparados = new Set(d.manifiesto.preparados || []);
+          leido = d.manifiesto;
           return d.manifiesto;
         }
         if (!d.pendiente || i === A.reintentosSiSePrepara) return null;
@@ -122,6 +132,9 @@ export function crearFuente(documento, preguntar, ajustes = {}) {
       urls.delete(k);
       fallos.set(k, (fallos.get(k) || 0) + 1);
     },
+
+    // Sin ninguna tesela fallida: solo asi se puede volver a usar (utils/almacenDeMosaicos.js).
+    sana: () => fallos.size === 0,
 
     cerrar: vaciarCola,
   };

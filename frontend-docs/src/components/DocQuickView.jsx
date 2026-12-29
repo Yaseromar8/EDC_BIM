@@ -1,5 +1,5 @@
 // DocQuickView.jsx — Visor rápido de documentos (overlay) para Revisiones, Conjuntos, etc.
-// Recibe { name, url, nodeId } ya resuelto (signed URL) y muestra PDF/imagen/video.
+// Recibe { name, url, nodeId, versionId } ya resuelto (signed URL) y muestra PDF/imagen/video.
 import React from 'react';
 import PDFViewer from './PDFViewer';
 import { tipoDeVista } from '../utils/vistaPrevia';
@@ -41,7 +41,7 @@ export default function DocQuickView({ file, projectPrefix, onClose,
           </div>
         </div>
         <div style={{ flex: 1, position: 'relative', background: '#f1f0e8', minHeight: 0 }}>
-          {isPdf && <PDFViewer url={file.url} fileName={file.name} nodeId={file.nodeId || null}
+          {isPdf && <PDFViewer url={file.url} fileName={file.name} nodeId={file.nodeId || null} versionId={file.versionId || null}
                                projectPrefix={projectPrefix} hideTitle
                                versionLabel={versionLabel} versionInfo={versionInfo} />}
           {isImage && (

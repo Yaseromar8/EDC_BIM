@@ -3,7 +3,7 @@
 // FACADE PATTERN: Visor PDF profesional basado en Mozilla PDF.js
 // Modo: Single-Page (100% Zoom, Scroll-Zoom, Click-Pan)
 // ═══════════════════════════════════════════════════════════════
-import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } from 'react';
 import { pdfjsLib, abrirPdf } from '../utils/pdfjs';
 import { pedirUrlFirmada } from '../utils/urlFirmada';
 import PdfToolsOverlay, { COLORS } from './PdfToolsOverlay';
@@ -13,11 +13,20 @@ import { apiFetch } from '../utils/apiFetch';
 import { tiraEstaAbierta, recordarTira } from '../utils/tiraDocumentos';
 import { urlsDeMiniaturas, urlDeVistaPrevia } from '../utils/colaMiniaturas';
 import { planDeVecinas } from '../utils/vecinasDelLector';
-import { aplanarIndice } from '../utils/lectorDePlanos';
+import { tallerDe, hojasQueAdelantar, registroVigente, soloLoQueCae, pincel, ANCHO_DE_MINIATURA } from '../utils/tallerDeHojas';
+import { aplanarIndice, modoDelDocumento } from '../utils/lectorDePlanos';
+import { aguja, textoSeguido, buscarEnPdf } from '../utils/buscarEnPdf';
+import { lecturaInicial, escalaMaxima, sitioDe, cajaDe } from '../utils/lecturaSeguida';
+import { useLecturaSeguida } from '../hooks/useLecturaSeguida';
+import HojasDelDocumento from './HojasDelDocumento';
+import CapaDeVecina from './CapaDeVecina';
+import { actualesDelIndice } from '../utils/indiceDelPdf';
+import { Resaltados } from './ResaltadosDeBusqueda';
+import CapaDeTexto from './CapaDeTexto';
 import { marcaDeLaDireccion } from '../utils/marcasConEnlace';
 import CapaMosaico from './CapaMosaico';
 import IconoModulo from './IconoModulo';
-import { fuenteRemota } from '../utils/mosaicoRemoto';
+import { fuenteRemota, adelantarMosaico } from '../utils/mosaicoRemoto';
 import {
   PASO_DE_TECLADO, pasoDeRueda, suavizar, limitesDeZoom, objetivoDelZoom,
   puntoParaElZoom, desfaseDelPunto,
@@ -50,80 +59,49 @@ const MOSAICO_APAGADO = (() => {
   try { return new URLSearchParams(window.location.search).get('mosaico') === '0'; } catch { return false; }
 })();
 
-// Buscar sin tildes ni mayúsculas: "excavacion" encuentra "EXCAVACIÓN".
-const normalizeText = (s) => (s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
-
-const THUMB_W = 140;          // ancho fijo de miniatura
+const THUMB_W = ANCHO_DE_MINIATURA;
 const THUMB_PLACEHOLDER_H = 181; // alto aprox. A4 → reserva espacio y evita saltos de scroll
 
-function Thumbnail({ pdf, pageNum, isActive, onClick }) {
+// La dibuja el TALLER del documento (utils/tallerDeHojas.js): de una en una, cuando el lector esta quieto, y gratis si
+// la hoja ya se dibujo. Antes cada una dibujaba su hoja completa por su cuenta, todas a la vez y compitiendo con la que
+// se mira. `memo`: en un informe de 828 paginas, cada paso de zoom volvia a calcular las 828.
+const Thumbnail = React.memo(function Thumbnail({ pdf, pageNum, isActive, onIr }) {
   const canvasRef = useRef(null);
   const hostRef = useRef(null);
-  // RENDIMIENTO: antes TODAS las miniaturas se dibujaban al montar (un PDF de
-  // 200 páginas = 200 renders simultáneos → congelaba el visor). Ahora cada una
-  // se dibuja SOLO cuando está por entrar en pantalla, y una única vez.
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined');
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
     const el = hostRef.current;
     if (!el || typeof IntersectionObserver === 'undefined') return undefined;
-    const io = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) { setVisible(true); io.disconnect(); }
-    }, { rootMargin: '400px 0px' }); // pre-carga un poco antes de que se vea
+    // Entra y SALE: la que pasa de largo al desplazar la lista deja de pedirse.
+    const io = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), { rootMargin: '400px 0px' });
     io.observe(el);
     return () => io.disconnect();
   }, []);
 
   useEffect(() => {
-    if (!visible) return undefined;
-    let renderTask = null;
-    let cancelled = false;
+    const taller = visible && !ready ? tallerDe(pdf) : null;
+    if (!taller) return undefined;
+    taller.pedirMini(pageNum, (mini) => {
+      const canvas = canvasRef.current;
+      if (!canvas || !mini.width) return;
+      canvas.width = mini.width;
+      canvas.height = mini.height;
+      canvas.style.width = `${THUMB_W}px`;
+      canvas.style.height = `${(THUMB_W * mini.height) / mini.width}px`;
+      canvas.getContext('2d').drawImage(mini, 0, 0);
+      setReady(true);
+    });
+    return () => taller.olvidarMini(pageNum);
+  }, [visible, ready, pdf, pageNum]);
 
-    const renderThumb = async () => {
-      try {
-        const page = await pdf.getPage(pageNum);
-        if (cancelled) return;
-
-        const viewport0 = page.getViewport({ scale: 1 });
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-
-        const scale = THUMB_W / viewport0.width;
-        const viewport = page.getViewport({ scale });
-
-        // Las miniaturas NO necesitan devicePixelRatio completo: a 140px de
-        // ancho, 1x se ve igual y cuesta la cuarta parte de píxeles.
-        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-        canvas.width = Math.round(viewport.width * dpr);
-        canvas.height = Math.round(viewport.height * dpr);
-        canvas.style.width = `${viewport.width}px`;
-        canvas.style.height = `${viewport.height}px`;
-
-        const ctx = canvas.getContext('2d'); // sin alpha:false → nada de miniaturas negras
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-        renderTask = page.render({ canvasContext: ctx, viewport });
-        await renderTask.promise;
-        if (!cancelled) setReady(true);
-      } catch (err) {
-        if (err?.name !== 'RenderingCancelledException' && err?.name !== 'RenderingCancelled') {
-          console.error('Thumbnail render error:', err);
-        }
-      }
-    };
-
-    renderThumb();
-    return () => {
-      cancelled = true;
-      if (renderTask) renderTask.cancel();
-    };
-  }, [visible, pdf, pageNum]);
-
+  const onClick = () => onIr(pageNum);
   return (
     <div
       ref={hostRef}
       data-thumb-page={pageNum}
+      data-lista={ready || undefined}
       role="button"
       tabIndex={0}
       aria-current={isActive ? 'page' : undefined}
@@ -151,14 +129,14 @@ function Thumbnail({ pdf, pageNum, isActive, onClick }) {
         width: THUMB_W + 4,
         display: 'flex', alignItems: 'center', justifyContent: 'center',
       }}>
-        <canvas ref={canvasRef} />
+        <canvas ref={canvasRef} style={ready ? undefined : { display: 'none' }} />
       </div>
       <span style={{ fontSize: 12, color: '#52524d', marginTop: 8, fontVariantNumeric: 'tabular-nums', fontWeight: isActive ? 600 : 400 }}>
         {pageNum}
       </span>
     </div>
   );
-}
+});
 
 
 // ── EL CATÁLOGO DE HERRAMIENTAS, AGRUPADO POR LO QUE HACE ───────────────
@@ -279,6 +257,26 @@ const ESTUCHE_COMPACTO = [
 const giroDeLaHoja = (page, giroPedido) =>
   (((page && page.rotate) || 0) + (giroPedido || 0)) % 360;
 
+// LA FORMA DE LA PRIMERA HOJA (¿mas ancha que alta?), una vez por documento: de ella sale si se lee como plano o como
+// informe, y hay que saberlo ANTES de encuadrar.
+const _forma = new WeakMap();
+const formaDelDocumento = async (pdf) => {
+  if (!_forma.has(pdf)) {
+    try {
+      const p1 = await pdf.getPage(1);
+      const v = p1.getViewport({ scale: 1 });
+      _forma.set(pdf, v.width > v.height);
+    } catch { return null; }
+  }
+  return _forma.get(pdf);
+};
+
+// La escala de «Ajustar a pagina» y «a ancho» para una hoja de esa medida, con 32 px de aire por lado.
+const escalaDeEncuadre = (modo, base, cont) => {
+  const aLoAncho = (cont.clientWidth - 64) / base.width, aLoAlto = (cont.clientHeight - 64) / base.height;
+  return Math.max(0.2, modo === 'width' ? aLoAncho : Math.min(aLoAncho, aLoAlto));
+};
+
 // ───────────────────────────────────────────────────────────────────────────
 // LOS ULTIMOS DOCUMENTOS ABIERTOS, EN MEMORIA
 //
@@ -310,6 +308,7 @@ function _memoriaApretada() {
 }
 
 function _soltarDocumento(pdf) {
+  tallerDe(pdf)?.cerrar();
   try { pdf && pdf.destroy(); } catch { /* ya liberado */ }
 }
 
@@ -317,18 +316,27 @@ function documentoEnCache(url) {
   return url ? _docsAbiertos.get(url) || null : null;
 }
 
+// EL QUE SE ESTA MIRANDO NO SE SUELTA NUNCA. Al preparar una vecina con la memoria justa se vaciaba el almacen
+// entero, tambien el documento abierto: su siguiente zoom o cambio de pagina fallaba con el documento destruido.
+let _docALaVista = null;
+
 function guardarDocumento(url, pdf) {
   if (!url || !pdf) return;
   if (_memoriaApretada()) {
-    for (const [, viejo] of _docsAbiertos) _soltarDocumento(viejo);
-    _docsAbiertos.clear();
+    for (const [u, viejo] of _docsAbiertos) {
+      if (viejo === _docALaVista) continue;
+      _soltarDocumento(viejo);
+      _docsAbiertos.delete(u);
+    }
+    if (pdf !== _docALaVista) _soltarDocumento(pdf);
     console.warn('[PDFViewer] memoria justa: se vacia el almacen de documentos');
     return;                                // ni siquiera se guarda este
   }
   _docsAbiertos.delete(url);               // reinsertar = pasa a ser el mas reciente
   _docsAbiertos.set(url, pdf);
   while (_docsAbiertos.size > CACHE_MAX_DOCS) {
-    const masViejo = _docsAbiertos.keys().next().value;
+    const masViejo = [..._docsAbiertos.keys()].find((u) => _docsAbiertos.get(u) !== _docALaVista);
+    if (masViejo === undefined) break;
     _soltarDocumento(_docsAbiertos.get(masViejo));
     _docsAbiertos.delete(masViejo);
   }
@@ -541,7 +549,15 @@ export default function PDFViewer({ url, preparando = false,
   const detalleBufferRef = useRef(null);
   const detalleDibujadoRef = useRef(null);
   const baseDibujadaRef = useRef(null);
-  const [avisoDeRender, setAvisoDeRender] = useState(true);
+  // EL DIBUJADO VIGENTE de la hoja: cual es y a que escala, este en marcha o hecho. Con esto un segundo aviso del mismo
+  // cambio (React vuelve a pasar por el efecto) no corta el dibujado para empezarlo otra vez.
+  const dibujoVigenteRef = useRef(null);
+  // LO QUE MANDA SOBRE EL TRABAJO ADELANTADO (utils/tallerDeHojas.js): si se dibuja la hoja que se mira y cuando fue el
+  // ultimo gesto. Mientras lo haya, el taller espera.
+  const dibujandoRef = useRef(0);
+  const ultimoGestoRef = useRef(0);
+  const sentidoRef = useRef({ pagina: 1, hacia: 1 });
+  const encuadrarRef = useRef(null);      // ajusta una hoja nueva a la vista (se define junto a `fitTo`)
   const [saltandoA, setSaltandoA] = useState(null);
 
   // CUANDO LA HOJA CABE ENTERA NO HAY SCROLL QUE MOVER, y el zoom crecia
@@ -678,6 +694,19 @@ export default function PDFViewer({ url, preparando = false,
   // `hayMosaico` vuelve a falso solo, sin tocar el estado en un efecto.
   const [mosaicoDe, setMosaicoDe] = useState(null);
   const hayMosaico = !!fuenteMosaico && mosaicoDe === fuenteMosaico.clave;
+  // LAS DOS PEGADAS, EN CUANTO ESTA SE VE. `prepararVecinas` espera a que el PDF actual este dibujado (6-7 s en una lamina
+  // pesada), y quien pasa laminas no espera tanto. Esto trae solo lo que hace falta para VERLAS (utils/almacenDeMosaicos.js).
+  const idSiguiente = indiceActual >= 0 ? hermanos[indiceActual + 1]?.id || null : null;
+  const idAnterior = indiceActual > 0 ? hermanos[indiceActual - 1]?.id || null : null;
+  const puedePasar = !!onAbrirHermano;
+  useEffect(() => {
+    if (!hayMosaico || !puedePasar || MOSAICO_APAGADO) return undefined;
+    const t = setTimeout(async () => {
+      if (idSiguiente) await adelantarMosaico(idSiguiente);
+      if (idAnterior) await adelantarMosaico(idAnterior);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [hayMosaico, puedePasar, idSiguiente, idAnterior]);
   const [vistaPuesta, setVistaPuesta] = useState(false);
   const vistaPuestaRef = useRef(false);   // lo mismo, para quien lo mira fuera del render
   useEffect(() => { vistaPuestaRef.current = vistaPuesta; }, [vistaPuesta]);
@@ -749,9 +778,16 @@ export default function PDFViewer({ url, preparando = false,
   // ── Búsqueda dentro del documento ──
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [matches, setMatches] = useState([]);      // [{ page, itemIndex }]
+  const [matches, setMatches] = useState([]);      // [{ page, n, trozos }] (utils/buscarEnPdf.js)
   const [matchIdx, setMatchIdx] = useState(0);
   const [searching, setSearching] = useState(false);
+  const busquedaRef = useRef(0);              // la busqueda en curso: otra la corta
+  const activaRef = useRef(null);             // el hallazgo que se mira, para no perderlo al llegar mas
+  const soltarBusqueda = useCallback(() => {
+    busquedaRef.current += 1;
+    activaRef.current = null;
+    setMatches([]); setMatchIdx(0); setSearching(false);
+  }, []);
 
   const [numPages, setNumPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
@@ -780,6 +816,14 @@ export default function PDFViewer({ url, preparando = false,
   // Los pixeles nitidos pueden llegar un instante despues --y verse suaves
   // ese instante-- pero la hoja NO retrocede nunca.
   const escalaVisualRef = useRef(1.0);
+  // LA MISMA ESCALA, EN LA HOJA DE ESTILO (`--e`): las paginas vecinas y la capa de texto se colocan con ella, asi que
+  // acompañan al zoom fotograma a fotograma sin pasar por React.
+  const padRef = useRef(null);
+  const ponerPad = useCallback((el) => { padRef.current = el; el?.style.setProperty('--e', escalaVisualRef.current); }, []);
+  const ponerEscalaVisual = useCallback((escala) => {
+    escalaVisualRef.current = escala;
+    padRef.current?.style.setProperty('--e', escala);
+  }, []);
   
   // UI States
   const [loading, setLoading] = useState(true);
@@ -793,6 +837,7 @@ export default function PDFViewer({ url, preparando = false,
   const [apaisada, setApaisada] = useState(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pageRendering, setPageRendering] = useState(false);
+  const [faltaLaHoja, setFaltaLaHoja] = useState(false);     // la pagina a la que se llego, aun sin terminar de dibujar
 
   // ¿HAY YA ALGO DIBUJADO DEL PLANO NUEVO?
   //
@@ -823,7 +868,7 @@ export default function PDFViewer({ url, preparando = false,
   const [mostrarEspera, setMostrarEspera] = useState(false);
   // EL ZOOM NO ES UNA ESPERA.
   //
-  // `avisoDeRender` vale false cuando lo unico que cambio fue la escala. Al
+  // Un cambio de escala no es una espera. Al
   // hacer que el atenuado durase hasta tener el plano nuevo pintado, quite
   // esa condicion de aqui -- y la marca empezo a salir EN CADA PASO DE RUEDA.
   // El usuario no esta esperando nada cuando hace zoom: la hoja ya se escalo
@@ -838,7 +883,7 @@ export default function PDFViewer({ url, preparando = false,
   // permiso y descargar-- y se retira cuando empieza el dibujo.
   // La espera cubre TODO el camino: pedir el permiso, descargar y dibujar --
   // hasta que hay tinta. Ni un instante mas: en cuanto el plano asoma, la
-  // marca se aparta para no taparlo. El zoom sigue fuera (`avisoDeRender`),
+  // marca se aparta para no taparlo. El zoom sigue fuera,
   // que ahi no se espera nada.
   // La marca acompaña EXACTAMENTE mientras la hoja no se ve: mismo criterio,
   // asi que no puede haber un instante con la hoja oculta y sin señal, ni al
@@ -1040,18 +1085,64 @@ export default function PDFViewer({ url, preparando = false,
   useEffect(() => { setPedidoDesde(docNonceRef.current); }, [fileName, url]);
   const documentoAbierto = docNonce > pedidoDesde;
 
+  // ── LECTURA SEGUIDA (docs/archivos/33) ────────────────────────────────────
+  //
+  // En un INFORME la rueda baja de una pagina a la siguiente, como en cualquier lector (con Ctrl, zoom). En un PLANO nada
+  // cambia: rueda = zoom. Se decide por el tipo de documento y se puede cambiar con el boton del mando; lo elegido se
+  // recuerda para ese tipo.
+  const tipoDeLectura = modoDelDocumento({ nombre: fileName, apaisada }) === 'documento' ? 'documento' : 'plano';
+  const [lecturaElegida, setLecturaElegida] = useState(() => {
+    try { return Object.fromEntries(['documento', 'plano'].map(t => [t, localStorage.getItem(`lector.seguida.${t}`)])); } catch { return {}; }
+  });
+  const quiereSeguida = numPages > 1 && apaisada !== null && lecturaInicial(tipoDeLectura, lecturaElegida[tipoDeLectura]);
+  // MARCANDO, la pagina actual no cambia con la rueda (ver `revisar`). Escribir un comentario o una medida es tener algo a medias.
+  const enCursoRef = useRef(false);
+  const retenerRef = useRef(() => null);
+  useLayoutEffect(() => {
+    retenerRef.current = () => {
+      const escribe = document.activeElement;
+      if (enCursoRef.current || (/^(INPUT|TEXTAREA)$/.test(escribe?.tagName || '') && wrapRef.current?.contains(escribe))) return 'siempre';
+      return tool !== 'pan' || seleccion.marca != null ? 'vista' : null;
+    };
+  });
+  const [datosDeMarcas, setDatosDeMarcas] = useState(null);
+  const [escalaDeMarcas, setEscalaDeMarcas] = useState(1);          // la del ultimo dibujado: el trazo mide igual en todas
+  if (vpInfo && vpInfo.vp.scale !== escalaDeMarcas) setEscalaDeMarcas(vpInfo.vp.scale);
+  // Mientras el documento nuevo solo enseña su vista previa o su mosaico, la hoja se coloca como siempre.
+  const seguida = useLecturaSeguida({
+    activa: quiereSeguida && (documentoAbierto || !(vistaPuesta || hayMosaico)),
+    pdf: pdfDocRef.current, docNonce, numPages, currentPage, setCurrentPage, rotacion: rotation,
+    contRef: containerRef, escalaRef: escalaVisualRef, motorRef: zoomVivoRef, retener: retenerRef,
+  });
+  const seguidaRef = useRef(seguida);
+  useLayoutEffect(() => { seguidaRef.current = seguida; });
+  const alternarSeguida = () => {
+    const valor = seguida.activa ? '0' : '1';
+    setLecturaElegida(e => ({ ...e, [tipoDeLectura]: valor }));
+    try { localStorage.setItem(`lector.seguida.${tipoDeLectura}`, valor); } catch { /* sin almacen: vale para esta vez */ }
+  };
+  // Al dejarla, la hoja vuelve al centro de su holgura.
+  const eraSeguidaRef = useRef(false);
+  useLayoutEffect(() => {
+    const c = containerRef.current;
+    if (eraSeguidaRef.current && !seguida.activa && c) {
+      c.scrollLeft = (c.scrollWidth - c.clientWidth) / 2;
+      c.scrollTop = (c.scrollHeight - c.clientHeight) / 2;
+    }
+    eraSeguidaRef.current = seguida.activa;
+  }, [seguida.activa]);
+  // AL CAMBIAR DE PAGINA la hoja viva se coloca en la nueva con el dibujo de la anterior aun puesto: se oculta hasta tener
+  // el suyo (renderPage la enseña). Debajo esta la imagen de la nueva, asi que no se ve ningun hueco.
+  useLayoutEffect(() => {
+    if (seguidaRef.current.activa && pdfDocRef.current && canvasRef.current) canvasRef.current.style.visibility = 'hidden';
+  }, [currentPage, rotation]);
+
   useEffect(() => {
     const pdf = pdfDocRef.current;
     if (!pdf || !docNonce) return undefined;
     let vivo = true;
     (async () => {
-      let forma = null;
-      try {
-        const p1 = await pdf.getPage(1);
-        const [x0, y0, x1, y1] = p1.view;
-        const giro = ((p1.rotate || 0) % 180) !== 0;
-        forma = giro ? (y1 - y0) > (x1 - x0) : (x1 - x0) > (y1 - y0);
-      } catch { forma = null; }
+      const forma = await formaDelDocumento(pdf);
       let lista = [];
       try {
         const marcadores = await pdf.getOutline();
@@ -1106,7 +1197,7 @@ export default function PDFViewer({ url, preparando = false,
       baseVpRef.current['1:0'] = { ...hojaDelMosaico.hojaPt };
     }
     textCacheRef.current = new Map(); // el texto leído se descarta al cambiar de PDF
-    setMatches([]); setMatchIdx(0); setSearchQuery(''); setSearchOpen(false);
+    soltarBusqueda(); setSearchQuery(''); setSearchOpen(false);
 
     cronoMarca('url-firmada');
 
@@ -1114,14 +1205,20 @@ export default function PDFViewer({ url, preparando = false,
     const yaAbierto = documentoEnCache(url);
     if (yaAbierto) {
       pdfDocRef.current = yaAbierto;
+      _docALaVista = yaAbierto;
       huboDocumentoRef.current = true;
       guardarDocumento(url, yaAbierto);     // pasa a ser el mas reciente
+      setApaisada(_forma.get(yaAbierto) ?? null);
       setNumPages(yaAbierto.numPages);
       setLoading(false);
       setShowSidebar(yaAbierto.numPages > 1);
       setDocNonce(n => n + 1);              // <- sin esto, no se redibuja
       cronoMarca('PREPARADO-DE-ANTEMANO');
-      return undefined;                     // sin descarga y sin re-interpretar
+      // Al cerrar o cambiar de documento, su taller deja de adelantar hojas (lo dibujado se conserva).
+      return () => {
+        tallerDe(yaAbierto)?.descansar();
+        if (_docALaVista === yaAbierto) _docALaVista = null;
+      };
     }
 
     const loadPDF = async () => {
@@ -1135,8 +1232,11 @@ export default function PDFViewer({ url, preparando = false,
           if (!cancelled && total) setProgress(Math.min(99, Math.round((loaded / total) * 100)));
         };
         const pdf = await loadingTask.promise;
+        const forma = await formaDelDocumento(pdf);
         if (cancelled) return;
         pdfDocRef.current = pdf;
+        setApaisada(forma);
+        _docALaVista = pdf;
         huboDocumentoRef.current = true;   // ver el `if (loading)` de abajo
         guardarDocumento(url, pdf);
         cronoMarca('descargado+interpretado');
@@ -1163,16 +1263,18 @@ export default function PDFViewer({ url, preparando = false,
       // este esta en el almacen, liberarlo aqui haria que la proxima apertura
       // recibiera un documento muerto -- el fallo clasico de esta clase de
       // cache. Solo se libera lo que NO se guarda.
+      tallerDe(pdfDocRef.current)?.descansar();
+      if (_docALaVista === pdfDocRef.current) _docALaVista = null;
       const guardado = documentoEnCache(url) === pdfDocRef.current && pdfDocRef.current;
       if (!guardado) {
         try { loadingTaskRef.current?.destroy(); } catch { /* tarea ya finalizada */ }
-        try { pdfDocRef.current?.destroy(); } catch { /* documento ya liberado */ }
+        _soltarDocumento(pdfDocRef.current);
       }
       renderTaskRef.current = null;
       loadingTaskRef.current = null;
       pdfDocRef.current = null;
     };
-  }, [url, retryNonce]);
+  }, [url, retryNonce, soltarBusqueda]);
 
   // ZOOM INSTANTÁNEO: al cambiar la escala se ajusta el tamaño CSS de una vez
   // (el navegador reescala el bitmap actual → respuesta inmediata) y la
@@ -1195,44 +1297,37 @@ export default function PDFViewer({ url, preparando = false,
     canvasRef.current.style.height = `${base.height * escalaVisualRef.current}px`;
   }, [currentPage, rotation]);
 
-  // Mira el lienzo hasta encontrar el primer trazo. Muestrea un cuadrito
-  // pequeño --no la hoja entera-- porque esto corre mientras pdf.js rasteriza
-  // y robarle tiempo aqui seria contraproducente.
+  // Mira el lienzo hasta encontrar el primer trazo: nueve cuadritos repartidos, porque pdf.js pinta en el orden del
+  // documento y un solo punto puede caer en una zona vacia.
+  //
+  // SIN LEER EL LIENZO DE LA HOJA (24-dic-2026, docs/archivos/33). Se leia con `getImageData` en CADA fotograma, y si el
+  // trazo no aparecia no se dejaba de leer nunca: el tope de cortesia apartaba la marca pero no paraba la vigilancia.
+  // Leer un lienzo obliga a la tarjeta grafica a entregarlo entero cada vez; en una lamina densa, el dibujado pasaba de
+  // 9,8 a 25,9 s. Ahora se copian los nueve cuadritos a un lienzo aparte, ocho veces por segundo y hasta el tope.
   const vigilarLaTinta = useCallback(() => {
-    cancelAnimationFrame(vigilaTintaRef.current);
+    clearTimeout(vigilaTintaRef.current);
+    const limite = performance.now() + 1500;   // TOPE DE CORTESIA: sin certeza, la marca se aparta igual
+    const hayTrazo = (c) => {
+      const muestra = document.createElement('canvas');
+      muestra.width = 48; muestra.height = 48;
+      const g = muestra.getContext('2d');
+      const en = [0.2, 0.5, 0.8];
+      en.forEach((fx, i) => en.forEach((fy, k) => g.drawImage(c, Math.floor(c.width * fx), Math.floor(c.height * fy), 16, 16, i * 16, k * 16, 16, 16)));
+      const d = g.getImageData(0, 0, 48, 48).data;
+      for (let i = 0; i < d.length; i += 4) if (d[i + 3] && (d[i] < 242 || d[i + 1] < 242 || d[i + 2] < 242)) return true;
+      return false;
+    };
     const mirar = () => {
       const c = canvasRef.current;
-      if (!c || c.width < 40) { vigilaTintaRef.current = requestAnimationFrame(mirar); return; }
-      try {
-        // NUEVE PUNTOS REPARTIDOS, no uno.
-        //
-        // Con una sola muestra la marca se quedaba puesta aunque medio plano
-        // estuviera ya dibujado: pdf.js pinta en el orden del documento, y si
-        // ese punto concreto cae en una zona vacia --el centro de una lamina
-        // suele serlo-- la señal no llegaba nunca. Basta con que CUALQUIERA de
-        // los nueve tenga trazo para saber que el plano ya se esta viendo.
-        const g = c.getContext('2d', { willReadFrequently: true });
-        for (const fx of [0.2, 0.5, 0.8]) {
-          for (const fy of [0.2, 0.5, 0.8]) {
-            const d = g.getImageData(Math.floor(c.width * fx), Math.floor(c.height * fy), 16, 16).data;
-            for (let i = 0; i < d.length; i += 4) {
-              if (d[i] < 242 || d[i + 1] < 242 || d[i + 2] < 242) { cronoMarca('PRIMERA-TINTA'); setHayTinta(true); setPlanoListo(true); return; }
-            }
-          }
-        }
-      } catch { cronoMarca('PRIMERA-TINTA'); setHayTinta(true); setPlanoListo(true); return; }   // sin poder mirar, no se estorba
-      vigilaTintaRef.current = requestAnimationFrame(mirar);
+      let visto = performance.now() >= limite;
+      try { if (!visto && c && c.width >= 40 && hayTrazo(c)) { visto = true; cronoMarca('PRIMERA-TINTA'); } } catch { visto = true; }
+      if (visto) { setHayTinta(true); setPlanoListo(true); return; }
+      vigilaTintaRef.current = setTimeout(mirar, 120);
     };
-    // TOPE DE CORTESIA: si en segundo y medio no se detecta trazo --una
-    // lamina casi vacia, un plano que empieza por una esquina que no
-    // muestreamos-- la marca se aparta igual. Mas vale quitarse de en medio
-    // sin certeza que quedarse encima de un plano que ya se ve.
-    const tope = setTimeout(() => { setHayTinta(true); setPlanoListo(true); }, 1500);
-    vigilaTintaRef.current = requestAnimationFrame(mirar);
-    return () => clearTimeout(tope);
+    vigilaTintaRef.current = setTimeout(mirar, 60);
   }, []);
 
-  useEffect(() => () => cancelAnimationFrame(vigilaTintaRef.current), []);
+  useEffect(() => () => clearTimeout(vigilaTintaRef.current), []);
 
   // ── EL DETALLE: LO QUE SE VE, A LA RESOLUCION DE LA PANTALLA ────────────
   //
@@ -1259,237 +1354,288 @@ export default function PDFViewer({ url, preparando = false,
     }
   }, []);
 
-  const dibujarDetalle = useCallback(async (paginaDada = null, viewportDado = null) => {
+  // EN DOS PASOS (24-dic-2026, docs/archivos/33). Una lamina densa tiene cientos de miles de trazos y el detalle los
+  // repasaba todos para enseñar un trozo: 1 a 2,4 s borroso en cada acercamiento y en cada arrastre.
+  //   1. Si el taller ya anoto donde cae cada trazo, se dibujan SOLO los de la zona: 10 a 330 ms.
+  //   2. Despues, el dibujado completo lo sustituye. El rapido puede variar un poco el estilo de algun trazo (se vio en
+  //      ejes discontinuos), y en un plano lo que se queda en pantalla tiene que ser lo que puso el cadista.
+  // Con `soloRapido` se hace nada mas el paso 1: lo usa el dibujado de la hoja entera mientras termina.
+  const dibujarDetalle = useCallback(async (paginaDada = null, viewportDado = null, { soloRapido = false } = {}) => {
     const pdf = pdfDocRef.current, cont = containerRef.current, hoja = wrapRef.current, lienzo = detalleRef.current;
     if (!pdf || !cont || !hoja || !lienzo) return;
     // A medio gesto no: al terminar, el gesto pide el suyo.
-    const quieto = () => !zoomVivoRef.current.raf && Math.abs(escalaVisualRef.current - scale) < 1e-9;
+    const quieto = () => !zoomVivoRef.current.raf && Math.abs(escalaVisualRef.current - (viewportDado?.scale ?? scale)) < 1e-9;
     if (!quieto()) return;
     // Si mientras se pide la pagina se retira el detalle (otra pagina, otro
     // documento), esta peticion ya no vale: pintaria la hoja anterior.
     const alPedir = detalleSecuenciaRef.current;
+    dibujandoRef.current += 1;
     try {
       const page = paginaDada || await pdf.getPage(currentPage);
       const viewport = viewportDado || page.getViewport({ scale, rotation: giroDeLaHoja(page, rotation) });
       if (!quieto() || pdfDocRef.current !== pdf || detalleSecuenciaRef.current !== alPedir) return;
       const dpr = window.devicePixelRatio || 1;
       // Si la hoja entera cabe en su tope, ya se ve nitida: sobra el detalle.
-      if (viewport.width * viewport.height * dpr * dpr <= MAX_CANVAS_PIXELS) {
+      if (!soloRapido && viewport.width * viewport.height * dpr * dpr <= MAX_CANVAS_PIXELS) {
         ocultarDetalle();
         return;
       }
+      const registro = registroVigente(page, viewport.rotation);
+      if (soloRapido && !registro) return;
       const zona = cont.getBoundingClientRect();
       const izquierda = zona.left + cont.clientLeft, arriba = zona.top + cont.clientTop;
       const area = areaDelDetalle({
         vista: { left: izquierda, top: arriba, right: izquierda + cont.clientWidth, bottom: arriba + cont.clientHeight },
         hoja: hoja.getBoundingClientRect(),
-        anchoVp: viewport.width, altoVp: viewport.height, dpr, presupuesto: PIXELES_DEL_DETALLE,
+        anchoVp: viewport.width, altoVp: viewport.height, dpr,
+        // Mientras se dibuja la hoja entera, solo lo que se ve: con mas margen seria casi toda y no adelantaria nada.
+        presupuesto: soloRapido ? Math.min(PIXELES_DEL_DETALLE, Math.max(PIXELES_DEL_DETALLE / 4, cont.clientWidth * cont.clientHeight * dpr * dpr * 1.2)) : PIXELES_DEL_DETALLE,
       });
       if (!area) return;   // la hoja no se ve: lo dibujado sigue valiendo para cuando vuelva
-      const clave = `${currentPage}:${rotation}:${scale}`;
+      // Si se ve casi toda la hoja, adelantar la zona cuesta como dibujarla entera, y luego hay que hacerlo otra vez.
+      if (soloRapido && (area.maxX - area.minX) * (area.maxY - area.minY) > viewport.width * viewport.height * 0.5) return;
+      const clave = `${currentPage}:${rotation}:${viewport.scale}`;
       const dibujado = detalleDibujadoRef.current;
-      if (dibujado && dibujado.pdf === pdf && dibujado.clave === clave
-        && detalleSigueValiendo(dibujado, area.visible, { anchoVp: viewport.width, altoVp: viewport.height })) return;
+      const sirve = !!dibujado && dibujado.pdf === pdf && dibujado.clave === clave
+        && detalleSigueValiendo(dibujado, area.visible, { anchoVp: viewport.width, altoVp: viewport.height });
+      if (sirve && (soloRapido || dibujado.completo)) return;
 
       const secuencia = ++detalleSecuenciaRef.current;
       try { detalleTareaRef.current?.cancel(); } catch { /* ya termino */ }
       const ancho = Math.max(1, Math.round((area.maxX - area.minX) * area.resolucion));
       const alto = Math.max(1, Math.round((area.maxY - area.minY) * area.resolucion));
-      const bufer = detalleBufferRef.current || (detalleBufferRef.current = document.createElement('canvas'));
-      bufer.width = ancho;
-      bufer.height = alto;
-      const ctx = bufer.getContext('2d');
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(0, 0, ancho, alto);
-      const sx = ancho / (area.maxX - area.minX), sy = alto / (area.maxY - area.minY);
-      detalleTareaRef.current = page.render({
-        canvasContext: ctx, viewport, transform: [sx, 0, 0, sy, -area.minX * sx, -area.minY * sy],
-      });
-      await detalleTareaRef.current.promise;
-      if (secuencia !== detalleSecuenciaRef.current) return;
+      const pintar = async (operationsFilter) => {
+        const bufer = detalleBufferRef.current || (detalleBufferRef.current = document.createElement('canvas'));
+        bufer.width = ancho;
+        bufer.height = alto;
+        const ctx = pincel(bufer);
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, ancho, alto);
+        const sx = ancho / (area.maxX - area.minX), sy = alto / (area.maxY - area.minY);
+        detalleTareaRef.current = page.render({
+          canvasContext: ctx, viewport, transform: [sx, 0, 0, sy, -area.minX * sx, -area.minY * sy], operationsFilter,
+        });
+        await detalleTareaRef.current.promise;
+        if (secuencia !== detalleSecuenciaRef.current) return false;
 
-      // Se vuelca de golpe: hasta aqui seguia a la vista el detalle anterior.
-      lienzo.width = ancho;
-      lienzo.height = alto;
-      lienzo.getContext('2d').drawImage(bufer, 0, 0);
-      bufer.width = 0;    // la memoria del bufer se suelta en cuanto se ha usado
-      bufer.height = 0;
-      Object.assign(lienzo.style, {
-        left: `${(area.minX / viewport.width) * 100}%`,
-        top: `${(area.minY / viewport.height) * 100}%`,
-        width: `${((area.maxX - area.minX) / viewport.width) * 100}%`,
-        height: `${((area.maxY - area.minY) / viewport.height) * 100}%`,
-        display: 'block',
-      });
-      lienzo.dataset.clave = clave;   // de que hoja y a que escala es (lo mira el banco)
-      detalleDibujadoRef.current = { pdf, clave, minX: area.minX, maxX: area.maxX, minY: area.minY, maxY: area.maxY };
+        // Se vuelca de golpe: hasta aqui seguia a la vista el detalle anterior.
+        lienzo.width = ancho;
+        lienzo.height = alto;
+        pincel(lienzo).drawImage(bufer, 0, 0);
+        bufer.width = 0;    // la memoria del bufer se suelta en cuanto se ha usado
+        bufer.height = 0;
+        Object.assign(lienzo.style, {
+          left: `${(area.minX / viewport.width) * 100}%`,
+          top: `${(area.minY / viewport.height) * 100}%`,
+          width: `${((area.maxX - area.minX) / viewport.width) * 100}%`,
+          height: `${((area.maxY - area.minY) / viewport.height) * 100}%`,
+          display: 'block',
+        });
+        lienzo.dataset.clave = clave;   // de que hoja y a que escala es (lo mira el banco)
+        lienzo.dataset.completo = operationsFilter ? '' : '1';
+        detalleDibujadoRef.current = { pdf, clave, minX: area.minX, maxX: area.maxX, minY: area.minY, maxY: area.maxY, completo: !operationsFilter };
+        return true;
+      };
+      if (registro && !sirve) {
+        const seguir = await pintar(soloLoQueCae(registro, {
+          x0: area.minX / viewport.width, x1: area.maxX / viewport.width,
+          y0: area.minY / viewport.height, y1: area.maxY / viewport.height,
+        }));
+        if (!seguir) return;
+      }
+      if (!soloRapido) await pintar(null);
     } catch (err) {
       if (err?.name !== 'RenderingCancelledException' && err?.name !== 'RenderingCancelled') {
         // Sin detalle, la hoja entera sigue ahi: se ve como antes, no se rompe nada.
         console.warn('[PDFViewer] detalle sin dibujar:', err);
       }
+    } finally {
+      dibujandoRef.current -= 1;
     }
   }, [currentPage, rotation, scale, ocultarDetalle]);
 
-  // Render nítido de la página actual
-  const renderPage = useCallback(async () => {
+  // LO QUE SE ADELANTA con el lector quieto: las paginas que ya asoman (lectura seguida) y despues las de alrededor.
+  const prepararLoQueViene = useCallback(() => {
+    const pdf = pdfDocRef.current, taller = tallerDe(pdf), leyendo = seguidaRef.current;
+    if (!taller) return;
+    const medida = (otra) => {
+      const g = giroDeLaHoja(otra, rotation), v = otra.getViewport({ scale: 1, rotation: g });
+      const base = { width: v.width, height: v.height };
+      const modo = leyendo.activa ? 'custom' : fitModeRef.current;     // seguida: una sola escala para todo el documento
+      const e = modo === 'custom' ? escalaVisualRef.current : escalaDeEncuadre(modo, base, containerRef.current);
+      return { base, giro: g, escala: e * (window.devicePixelRatio || 1) };
+    };
+    const seVen = [];
+    if (leyendo.activa) for (let p = leyendo.tramo[0]; p <= Math.min(leyendo.tramo[1], pdf.numPages); p++) if (p !== currentPage) seVen.push(p);
+    seVen.sort((a, b) => Math.abs(a - currentPage) - Math.abs(b - currentPage));
+    taller.mirando = new Set([currentPage, ...seVen]);
+    taller.registrar(currentPage, medida, leyendo.activa ? 5 : 0);     // leyendo, antes lo que ya asoma
+    const despues = hojasQueAdelantar(currentPage, pdf.numPages, sentidoRef.current.hacia).filter(p => !seVen.includes(p));
+    taller.adelantar([...seVen, ...despues], rotation, medida, Math.max(1, seVen.length));
+  }, [currentPage, rotation]);
+  // Se desplazo la vista y asoman otras, sin haber cambiado de pagina (de lejos caben varias).
+  useEffect(() => {
+    if (seguida.activa && dibujoVigenteRef.current?.hecho) prepararLoQueViene();
+  }, [seguida.activa, seguida.tramo, prepararLoQueViene]);
+
+  // EL DIBUJADO DE LA HOJA QUE SE MIRA. `nueva`: pagina, giro o documento nuevos; sin ella, solo cambio el zoom.
+  const renderPage = useCallback(async (nueva = false) => {
     const pdf = pdfDocRef.current;
     const canvas = canvasRef.current;
     if (!pdf || !canvas) return;
+    const taller = tallerDe(pdf);
+    const claveDeLaHoja = `${currentPage}:${rotation}`;
+    let escala = scale || 1.0;
+
+    // YA ESTA, O ESTA EN ELLO: la misma hoja a la misma escala no se corta para volver a empezarla.
+    const vigente = dibujoVigenteRef.current;
+    if (!nueva && vigente && vigente.pdf === pdf && vigente.clave === claveDeLaHoja && Math.abs(vigente.escala / escala - 1) < 1e-6) {
+      if (vigente.hecho) dibujarDetalle();
+      return;
+    }
 
     if (renderTaskRef.current) {
       try { renderTaskRef.current.cancel(); } catch { /* el render ya terminó */ }
     }
-
     const renderSequence = ++renderSequenceRef.current;
-    // LAS MARCAS NO SE APAGAN EN CADA ZOOM. Se retiraban al empezar CUALQUIER
-    // dibujado (medido en el banco: de 9 a 40 fotogramas sin marcas en cada
-    // acercamiento). Ahora siguen a la hoja a cualquier tamaño --ver el
-    // `viewBox` de PdfToolsOverlay-- y solo se retiran cuando cambia la pagina,
-    // el giro o el documento: lo hace el efecto que llama a este dibujado.
-    dibujoDeZoomRef.current = !avisoDeRender;   // el de zoom se puede abandonar
+    const sigue = () => renderSequence === renderSequenceRef.current;
+    // LAS MARCAS NO SE APAGAN EN CADA ZOOM: siguen a la hoja a cualquier tamaño (ver el `viewBox` de PdfToolsOverlay) y
+    // solo se retiran cuando cambia la pagina, el giro o el documento; lo hace el efecto que llama a este dibujado.
+    dibujoDeZoomRef.current = !nueva;   // el de zoom se puede abandonar
+    dibujoVigenteRef.current = { pdf, clave: claveDeLaHoja, escala, hecho: false };
+    dibujandoRef.current += 1;
     setPageRendering(true);
-    if (avisoDeRender) { setHayTinta(false); vigilarLaTinta(); }
     setRenderError('');
     try {
       const page = await pdf.getPage(currentPage);
+      if (!sigue()) return;
+      const giro = giroDeLaHoja(page, rotation);
+      const vp1 = page.getViewport({ scale: 1, rotation: giro });
+      const base = { width: vp1.width, height: vp1.height };
+      baseVpRef.current[claveDeLaHoja] = base;
+      seguidaRef.current.anotarMedida(currentPage, base, rotation);
+      // HOJAS DE DISTINTO TAMAÑO EN EL MISMO PDF: con «Ajustar a pagina» o «a ancho», cada una se ajusta a la suya. Se
+      // encuadraba solo al abrir, y pasar de una A4 a una A1 dejaba la A1 desbordando la pantalla.
+      if (nueva) {
+        const suya = encuadrarRef.current?.(claveDeLaHoja, base, escala);
+        if (suya) { escala = suya; dibujoVigenteRef.current.escala = suya; }
+      }
 
-      const baseR = baseVpRef.current[`${currentPage}:${rotation}`];
-      const anchoVisual = (w) => (baseR && baseR.width
-        ? { w: baseR.width * escalaVisualRef.current, h: baseR.height * escalaVisualRef.current }
-        : { w, h: null });
-
-      const effectiveScale = scale || 1.0;
-      const viewport = page.getViewport({ scale: effectiveScale, rotation: giroDeLaHoja(page, rotation) });
+      const viewport = page.getViewport({ scale: escala, rotation: giro });
       // LAS MARCAS Y LOS PINES, EN CUANTO SE SABE LA MEDIDA DE LA HOJA (2-nov-2026). El viewport se ponía al
       // TERMINAR el dibujado: en un plano con ortofoto eso son decenas de segundos en los que las teselas ya
       // enseñan la hoja y las marcas no estaban (el dueño: «volví a entrar y no veo ni la nube ni el pin»). La
       // capa sigue a la hoja por su `viewBox`, así que basta con la medida; el dibujado la vuelve a poner al acabar.
-      setVpInfo(prev => prev || { vp: viewport, w: viewport.width, h: viewport.height });
+      const medidaPuesta = { vp: viewport, w: viewport.width, h: viewport.height };
+      setVpInfo(prev => prev || medidaPuesta);
 
       // TOPE DE PÍXELES: sin esto, un plano grande a 8× con dpr 2 pedía un
       // canvas de cientos de megapíxeles → memoria disparada y render lentísimo.
-      let dpr = window.devicePixelRatio || 1;
-      const wanted = viewport.width * viewport.height * dpr * dpr;
-      if (wanted > MAX_CANVAS_PIXELS) {
-        dpr = Math.max(0.1, dpr * Math.sqrt(MAX_CANVAS_PIXELS / wanted));
-      }
+      const dprPantalla = window.devicePixelRatio || 1;
+      const wanted = viewport.width * viewport.height * dprPantalla * dprPantalla;
       const alTope = wanted > MAX_CANVAS_PIXELS;
-      const claveDeLaHoja = `${currentPage}:${rotation}`;
+      const dpr = alTope ? Math.max(0.1, dprPantalla * Math.sqrt(MAX_CANVAS_PIXELS / wanted)) : dprPantalla;
+      const densidad = escala * dpr;      // pixeles de imagen por punto de la hoja
 
-      // AL TOPE, LA HOJA ENTERA SALDRIA IGUAL. Si solo cambio el zoom y la hoja
-      // ya estaba al tope de pixeles, su imagen tendria el mismo tamaño y el
-      // mismo contenido: dibujarla otra vez era trabajo tirado, justo en los
-      // zooms donde mas pesa. Lo que gana nitidez es el detalle.
-      const previa = baseDibujadaRef.current;
-      if (!avisoDeRender && alTope && previa && previa.pdf === pdf
-        && previa.clave === claveDeLaHoja && previa.alTope) {
-        setVpInfo({ vp: viewport, w: viewport.width, h: viewport.height });
-        dibujarDetalle(page, viewport);
-        return;
+      // El tamaño en pantalla lo manda el ultimo giro de rueda (ver escalaVisualRef), no el de este dibujado.
+      const ponerTamano = () => {
+        canvas.style.width = `${base.width * escalaVisualRef.current}px`;
+        canvas.style.height = `${base.height * escalaVisualRef.current}px`;
+      };
+      const seVe = () => { clearTimeout(vigilaTintaRef.current); setHayTinta(true); setPlanoListo(true); setFaltaLaHoja(false); };
+
+      // VOLVER A UNA HOJA, O LLEGAR A LA QUE YA SE ADELANTO: su imagen se pone en el acto. Si vale para esta escala, no
+      // hay nada mas que dibujar; si no, se afina encima sin que se note.
+      const lista = nueva ? taller.hoja(currentPage, rotation) : null;
+      if (lista) {
+        canvas.width = lista.lienzo.width;
+        canvas.height = lista.lienzo.height;
+        pincel(canvas).drawImage(lista.lienzo, 0, 0);
+        ponerTamano();
+        canvas.style.visibility = '';
+        canvas.dataset.vista = claveDeLaHoja;   // lo mira el banco
+        seVe();
+      } else if (nueva) {
+        setHayTinta(false);
+        setFaltaLaHoja(true);
+        vigilarLaTinta();
       }
-      // Por debajo del tope la hoja entera vuelve a ser nitida por si sola: el
-      // detalle sobra, y soltarlo ANTES de dibujar deja el pico de memoria donde
-      // estaba. No se nota: la imagen al tope ya tiene pixeles de sobra a esta escala.
-      if (!alTope) ocultarDetalle();
+      const exacta = !!lista && lista.densidad >= densidad * 0.98 && lista.densidad <= densidad * 1.6;
 
-      // DOBLE BÚFER: se dibuja en un canvas FUERA de pantalla y se vuelca de un
-      // golpe al visible cuando está terminado. Antes se redimensionaba el
-      // canvas visible (lo que lo BLANQUEA al instante) y se pintaba encima:
-      // cada cambio de página era un fogonazo en blanco hasta acabar el render.
-      // En el visor de Autodesk la página anterior se queda hasta que la nueva
-      // está lista, y eso es lo que se replica aquí.
-      //
-      // UN único búfer reutilizado (no OffscreenCanvas, no uno por render): los
-      // planos A0 ya rozan el tope de 16 MP y duplicar picos de memoria por
-      // gusto es como se muere un portátil de obra.
-      // EL DOBLE BUFER, SOLO CUANDO PAGA.
-      //
-      // Cuando lo que cambia es la ESCALA, el lienzo ya tiene el plano y
-      // redimensionarlo lo blanquearia: ahi el bufer evita el fogonazo y vale
-      // la pena. Pero con un DOCUMENTO NUEVO no hay nada que proteger -- lo
-      // que hay debajo ya no sirve-- y el bufer sale caro por dos motivos,
-      // los dos medidos:
-      //
-      //   · un lienzo desconectado del documento NO lo acelera la tarjeta
-      //     grafica, asi que rasterizar un A1 denso ahi es mas lento;
-      //   · y no se ve NADA hasta que termina, mientras que pintando directo
-      //     el plano va apareciendo mientras se dibuja.
-      //
-      // Medido con el banco (mismo plano, misma maquina, produccion):
-      //   lector del 12-ago, sin bufer ......... 5 857 ms
-      //   lector de hoy, con bufer siempre ..... 8 627 ms
-      //
-      // `avisoDeRender` ya distingue los dos casos: es false cuando lo unico
-      // que cambio fue el zoom.
-      const conBufer = !avisoDeRender;
-
-      let destino, bctx;
-      if (conBufer) {
-        if (!bufferCanvasRef.current) bufferCanvasRef.current = document.createElement('canvas');
-        destino = bufferCanvasRef.current;
-      } else {
-        destino = canvas;
-        // El tamaño en pantalla lo manda el ultimo giro (ver escalaVisualRef).
-        const v = anchoVisual(viewport.width);
-        canvas.style.width = `${v.w}px`;
-        canvas.style.height = `${v.h != null ? v.h : viewport.height}px`;
+      if (!exacta && (!nueva || lista)) {
+        // AL ACERCAR, PRIMERO LO QUE SE VE. Antes se dibujaba la hoja entera al tope y DESPUES el detalle: dos repasos
+        // completos de la lamina antes de verla nitida.
+        const previa = baseDibujadaRef.current;
+        const mismaHoja = !nueva && !!previa && previa.pdf === pdf && previa.clave === claveDeLaHoja;
+        const puesta = lista ? lista.densidad : mismaHoja ? previa.densidad : 0;
+        if (alTope) {
+          setVpInfo(medidaPuesta);
+          await dibujarDetalle(page, viewport);
+          if (!sigue()) return;
+          // La hoja ya esta al tope de pixeles: dibujarla otra vez daria la misma imagen.
+          if (mismaHoja && previa.alTope) { dibujoVigenteRef.current.hecho = true; return; }
+        } else if (puesta && puesta < densidad * 0.9) {
+          await dibujarDetalle(page, viewport, { soloRapido: true });
+          if (!sigue()) return;
+        }
       }
-      destino.width = Math.round(viewport.width * dpr);
-      destino.height = Math.round(viewport.height * dpr);
-      const buffer = destino;
 
-      bctx = destino.getContext('2d');
-      bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      // El búfer no hereda fondo: se pinta blanco para que un PDF con
-      // transparencia no se vuelque sobre basura del render anterior.
-      bctx.fillStyle = '#fff';
-      bctx.fillRect(0, 0, viewport.width, viewport.height);
+      if (!exacta) {
+        // DOBLE BÚFER, SOLO CUANDO HAY ALGO QUE PROTEGER: al cambiar la escala, o si ya se puso la imagen guardada,
+        // redimensionar el lienzo lo blanquearia. En una hoja nueva se pinta directo y se la ve aparecer; ademas, un
+        // lienzo fuera del documento es mas lento (medido: 5,9 s directo frente a 8,6 s con bufer siempre).
+        // Un unico bufer reutilizado: los planos A0 ya rozan el tope de 16 MP.
+        const conBufer = !nueva || !!lista;
+        let destino = canvas;
+        if (conBufer) {
+          if (!bufferCanvasRef.current) bufferCanvasRef.current = document.createElement('canvas');
+          destino = bufferCanvasRef.current;
+        } else {
+          ponerTamano();
+        }
+        destino.width = Math.round(viewport.width * dpr);
+        destino.height = Math.round(viewport.height * dpr);
+        canvas.style.visibility = '';
 
-      const renderContext = { canvasContext: bctx, viewport };
-      renderTaskRef.current = page.render(renderContext);
-      await renderTaskRef.current.promise;
-      if (renderSequence !== renderSequenceRef.current) return;
+        const bctx = pincel(destino);
+        bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        // Fondo blanco: un PDF con transparencia no se vuelca sobre basura del render anterior.
+        bctx.fillStyle = '#fff';
+        bctx.fillRect(0, 0, viewport.width, viewport.height);
 
-      // Volcado atomico: solo si se dibujo aparte. Pintando directo ya esta.
-      if (conBufer) {
-        canvas.width = buffer.width;
-        canvas.height = buffer.height;
-        const v = anchoVisual(viewport.width);
-        canvas.style.width = `${v.w}px`;
-        canvas.style.height = `${v.h != null ? v.h : viewport.height}px`;
-        const ctx = canvas.getContext('2d');
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.drawImage(buffer, 0, 0);
-        // Volcado, el bufer ya no sirve: se suelta su memoria (16 MP en un A1
-        // grande) en vez de tenerla ocupada hasta el siguiente zoom.
-        buffer.width = 0;
-        buffer.height = 0;
+        renderTaskRef.current = page.render({ canvasContext: bctx, viewport });
+        taller.relevar(currentPage);
+        await renderTaskRef.current.promise;
+        if (!sigue()) return;
+
+        // Volcado atomico: solo si se dibujo aparte. Pintando directo ya esta.
+        if (conBufer) {
+          canvas.width = destino.width;
+          canvas.height = destino.height;
+          ponerTamano();
+          const ctx = pincel(canvas);
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.drawImage(destino, 0, 0);
+          // Volcado, el bufer ya no sirve: se suelta su memoria (16 MP en un A1
+          // grande) en vez de tenerla ocupada hasta el siguiente zoom.
+          destino.width = 0;
+          destino.height = 0;
+        }
+        if (nueva || !taller.hoja(currentPage, rotation)) taller.guardarHoja(currentPage, rotation, canvas, base);
       }
-      baseDibujadaRef.current = { pdf, clave: claveDeLaHoja, alTope };
+      baseDibujadaRef.current = { pdf, clave: claveDeLaHoja, alTope, densidad: canvas.width / base.width };
+      dibujoVigenteRef.current = { pdf, clave: claveDeLaHoja, escala, hecho: true };
+      canvas.dataset.dibujada = `${docNonceRef.current}:${claveDeLaHoja}:${escala}`;   // lo mira el banco
 
-      // Calentar las páginas vecinas: getPage dispara el parseo del contenido,
-      // que es la parte lenta al avanzar hoja a hoja por un expediente.
-      //
-      // OJO: se reutiliza el `pdf` de arriba a propósito. Declarar aquí otro
-      // `const pdf` metía la variable en zona muerta para TODO el bloque `try`,
-      // así que la línea que hace `pdf.getPage(currentPage)` -- centenares de
-      // líneas ANTES -- empezaba a lanzar «Cannot access before initialization»
-      // y ninguna página se dibujaba. Lo rompí yo y lo vio el usuario en
-      // producción, no una prueba: no hay ninguna que abra un PDF de verdad.
-      for (const vecina of [currentPage + 1, currentPage - 1]) {
-        if (vecina >= 1 && vecina <= pdf.numPages) pdf.getPage(vecina).catch(() => {});
-      }
       // El overlay necesita el viewport vigente para transformar coordenadas PDF<->pantalla
-      setVpInfo({ vp: viewport, w: viewport.width, h: viewport.height });
+      setVpInfo(medidaPuesta);
       dibujarDetalle(page, viewport);
       // RED DE SEGURIDAD: si el vigilante de tinta no llegara a dispararse
       // --una lamina practicamente vacia, o un fallo al leer el lienzo-- la
       // hoja se quedaria oculta para siempre. Al terminar el dibujado se
-      // enseña SI O SI. En el peor caso se comporta como antes; en el bueno,
-      // aparece mucho antes.
+      // enseña SI O SI.
       cronoFin('(dibujo completo)');
-      setPlanoListo(true);
+      seVe();
       // LA VISTA PREVIA SE RETIRA CUANDO ESTA DIBUJADA **SU** PAGINA, LA 1.
       //
       // Medido en la puerta multipagina (17-sep, `plano-I.pdf`): con esto por
@@ -1498,18 +1644,24 @@ export default function PDFViewer({ url, preparando = false,
       // a la 1, que todavia no se habia dibujado nunca, quedaba una hoja en
       // blanco cinco segundos teniendo la imagen legible a mano.
       if (currentPage === 1) setVectorDibujado(docNonceRef.current);
+
+      // Y CON EL LECTOR QUIETO, LO QUE VIENE DESPUES (utils/tallerDeHojas.js).
+      taller.anotarContenido(currentPage, page);
+      prepararLoQueViene();
     } catch (err) {
-      if (renderSequence === renderSequenceRef.current && err?.name !== 'RenderingCancelledException' && err?.name !== 'RenderingCancelled') {
+      if (sigue() && err?.name !== 'RenderingCancelledException' && err?.name !== 'RenderingCancelled') {
         console.error('[PDFViewer] Render error:', err);
         setRenderError('No se pudo representar esta página.');
+        dibujoVigenteRef.current = null;
       }
     } finally {
-      if (renderSequence === renderSequenceRef.current) {
+      dibujandoRef.current -= 1;
+      if (sigue()) {
         setPageRendering(false);
         dibujoDeZoomRef.current = false;
       }
     }
-  }, [currentPage, scale, rotation, avisoDeRender, vigilarLaTinta, dibujarDetalle, ocultarDetalle]);
+  }, [currentPage, scale, rotation, vigilarLaTinta, dibujarDetalle, prepararLoQueViene]);
 
   // Render principal. El debounce se aplica SOLO al zoom (para no rasterizar 15
   // veces en un gesto de rueda). Abrir el documento o cambiar de página rinde
@@ -1526,41 +1678,42 @@ export default function PDFViewer({ url, preparando = false,
     const sig = `${docNonce}:${currentPage}:${rotation}`;
     const soloCambioElZoom = sig === lastSigRef.current;
     lastSigRef.current = sig;
-    // El cartelito «Actualizando pagina N» aparecia en CADA paso de rueda.
-    // Como el lienzo ya se escala al instante y solo despues se redibuja
-    // nitido, lo unico que aportaba era un parpadeo encima del plano: eso es
-    // el «temblor» al acercar y alejar de golpe. En un cambio de pagina si
-    // avisa, porque ahi el usuario espera de verdad.
-    setAvisoDeRender(!soloCambioElZoom);
 
     // PAGINA, GIRO O DOCUMENTO NUEVOS: fuera lo que era de la hoja anterior --las
     // marcas, cuyo viewport ya no vale, y el detalle nitido, que es de otra hoja.
-    // Aqui y no dentro del dibujado: el primero tras el cambio corre con el
-    // `avisoDeRender` de antes, y en el banco, justo despues de cambiar de
-    // pagina o de girar, seguia a la vista el detalle de la hoja anterior.
     if (!soloCambioElZoom) {
       setVpInfo(null);
       ocultarDetalle();
+      const antes = sentidoRef.current.pagina;
+      if (antes !== currentPage) sentidoRef.current = { pagina: currentPage, hacia: Math.sign(currentPage - antes) };
+      const taller = tallerDe(pdfDocRef.current);
+      taller.ocupado = () => dibujandoRef.current > 0 || !!zoomVivoRef.current.raf || performance.now() - ultimoGestoRef.current < 220;
+      taller.irA(currentPage, rotation);
     }
 
     applyPreviewSize();
+    seguidaRef.current.revisar();      // acabado un zoom, puede estar mirandose otra pagina
     clearTimeout(renderDebounceRef.current);
     if (soloCambioElZoom) {
-      renderDebounceRef.current = setTimeout(renderPage, 110);
+      renderDebounceRef.current = setTimeout(() => renderPage(false), 110);
     } else {
-      renderPage(); // primera carga / cambio de página → sin esperar
+      renderPage(true); // primera carga / cambio de página → sin esperar
     }
     return () => clearTimeout(renderDebounceRef.current);
   }, [loading, docNonce, encuadrado, currentPage, rotation, applyPreviewSize, renderPage, escalaFijada, ocultarDetalle]);
 
+  // DONDE SE ESTA EN EL INDICE: la entrada de esta pagina y, si no empieza ninguna en ella, la ultima que empezo antes (se
+  // sigue dentro de ese apartado). Antes solo se marcaba la pagina exacta y la lista no la seguia.
+  const enElIndice = React.useMemo(() => actualesDelIndice(indice, currentPage), [indice, currentPage]);
+
   // Auto-scroll sidebar thumbnail into view when page changes
   useEffect(() => {
     if (!showSidebar || !sidebarRef.current) return;
-    const activeThumb = sidebarRef.current.querySelector(`[data-thumb-page="${currentPage}"]`);
+    const activeThumb = sidebarRef.current.querySelector(`[data-thumb-page="${currentPage}"], .pdf-indice__e.es-actual`);
     if (activeThumb) {
       activeThumb.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-  }, [currentPage, showSidebar]);
+  }, [currentPage, showSidebar, pestanaLateral, enElIndice]);
 
   // --- Controles de Navegación ---
   const goToPage = useCallback((p) => {
@@ -1568,7 +1721,8 @@ export default function PDFViewer({ url, preparando = false,
     setDesplazamiento({ x: 0, y: 0 });   // cada página entra centrada
     setCurrentPage(clamped);
     setPageDraft(String(clamped));
-  }, [numPages]);
+    if (clamped === currentPage) seguidaRef.current.colocar();     // ya es la actual: se vuelve a su principio
+  }, [numPages, currentPage]);
 
   useEffect(() => setPageDraft(String(currentPage)), [currentPage]);
 
@@ -1584,70 +1738,102 @@ export default function PDFViewer({ url, preparando = false,
 
   // ── BÚSQUEDA DENTRO DEL DOCUMENTO ─────────────────────────────────────────
   // Lee el texto que el PDF YA trae, al vuelo y en memoria. No extrae, no sube
-  // ni guarda nada: al cerrar el documento se descarta.
-  const getPageText = useCallback(async (pageNum) => {
-    const cached = textCacheRef.current.get(pageNum);
-    if (cached) return cached;
+  // ni guarda nada: al cerrar el documento se descarta. Como se busca, en utils/buscarEnPdf.js.
+  const textoDeLaPagina = useCallback(async (pageNum) => {
+    const guardado = textCacheRef.current.get(pageNum);
+    if (guardado) return guardado.seguido;
+    const cache = textCacheRef.current;      // si se cambia de documento a medias, no se mezcla con el nuevo
     const page = await pdfDocRef.current.getPage(pageNum);
-    const tc = await page.getTextContent();
-    textCacheRef.current.set(pageNum, tc.items);
-    return tc.items;
+    const { items } = await page.getTextContent();
+    const seguido = textoSeguido(items);
+    cache.set(pageNum, { items, seguido });
+    return seguido;
   }, []);
 
   const runSearch = useCallback(async (q) => {
-    const needle = normalizeText(q);
-    if (needle.length < 2 || !pdfDocRef.current) { setMatches([]); setMatchIdx(0); return; }
-    setSearching(true);
-    const found = [];
-    for (let p = 1; p <= numPages; p++) {
-      try {
-        const items = await getPageText(p);
-        items.forEach((it, i) => {
-          if (it.str && normalizeText(it.str).includes(needle)) found.push({ page: p, itemIndex: i });
-        });
-      } catch { /* página ilegible: seguir con las demás */ }
+    const buscado = aguja(q);
+    soltarBusqueda();
+    if (buscado.length < 2 || !pdfDocRef.current) return;
+    const mia = busquedaRef.current;
+    const vale = () => mia === busquedaRef.current && !!pdfDocRef.current;
+    setSearching('Buscando…');
+    dibujandoRef.current += 1;                // buscar manda sobre adelantar hojas: usan el mismo hilo de pdf.js
+    try {
+      await buscarEnPdf({
+        buscado, actual: currentPage, total: numPages, seguidoDe: textoDeLaPagina, vale,
+        alAvanzar: ({ hallados, leidas, fin }) => {
+          if (!activaRef.current && hallados.length) {
+            const primero = hallados.find(h => h.page >= currentPage) || hallados[0];
+            activaRef.current = { page: primero.page, n: primero.n, ir: true };
+            setCurrentPage(primero.page);
+          }
+          const a = activaRef.current;
+          setMatches(hallados);
+          setMatchIdx(a ? Math.max(0, hallados.findIndex(h => h.page === a.page && h.n === a.n)) : 0);
+          setSearching(fin ? false : `Buscando… ${Math.round((leidas * 100) / numPages)} %`);
+        },
+      });
+    } finally {
+      dibujandoRef.current -= 1;
     }
-    setMatches(found);
-    setMatchIdx(0);
-    setSearching(false);
-    if (found.length) setCurrentPage(found[0].page);
-  }, [numPages, getPageText]);
+  }, [numPages, currentPage, textoDeLaPagina, soltarBusqueda]);
 
   const gotoMatch = useCallback((delta) => {
     if (!matches.length) return;
     const next = (matchIdx + delta + matches.length) % matches.length;
+    activaRef.current = { page: matches[next].page, n: matches[next].n, ir: true };
     setMatchIdx(next);
     setCurrentPage(matches[next].page);
   }, [matches, matchIdx]);
 
   // Rectángulos a resaltar en la página visible (se recalculan con el zoom).
-  const highlights = React.useMemo(() => {
+  const resaltesDe = useCallback((pagina, vpInfo) => {
     if (!vpInfo || !matches.length) return [];
-    const items = textCacheRef.current.get(currentPage);
+    const items = textCacheRef.current.get(pagina)?.items;
     if (!items) return [];
-    return matches
-      .map((m, i) => ({ ...m, globalIdx: i }))
-      .filter(m => m.page === currentPage)
-      .map(m => {
-        const it = items[m.itemIndex];
-        if (!it) return null;
-        const tx = pdfjsLib.Util.transform(vpInfo.vp.transform, it.transform);
-        const h = Math.hypot(tx[2], tx[3]) || 10;
-        // EN PORCENTAJE DE LA HOJA, no en pixeles: asi siguen a la hoja mientras
-        // el zoom la agranda, sin esperar al dibujado nitido.
-        const enX = (v) => `${(v / vpInfo.w) * 100}%`;
-        const enY = (v) => `${(v / vpInfo.h) * 100}%`;
-        return {
-          key: m.globalIdx,
-          active: m.globalIdx === matchIdx,
-          left: enX(tx[4]),
-          top: enY(tx[5] - h),
-          width: enX(Math.max(4, (it.width || 0) * (vpInfo.vp.scale || 1))),
-          height: enY(h),
-        };
-      })
-      .filter(Boolean);
-  }, [matches, matchIdx, currentPage, vpInfo]);
+    // EN PORCENTAJE DE LA HOJA, no en pixeles: asi siguen a la hoja mientras
+    // el zoom la agranda, sin esperar al dibujado nitido.
+    const enX = (v) => `${(v / vpInfo.w) * 100}%`;
+    const enY = (v) => `${(v / vpInfo.h) * 100}%`;
+    return matches.flatMap((m, i) => (m.page !== pagina ? [] : m.trozos.map((trozo, k) => {
+      const it = items[trozo.item];
+      if (!it?.str) return null;
+      const tx = pdfjsLib.Util.transform(vpInfo.vp.transform, it.transform);
+      const h = Math.hypot(tx[2], tx[3]) || 10;
+      // Solo la palabra, no el renglon: la parte del fragmento que le toca, repartida por letras.
+      const largo = (it.width || 0) * (vpInfo.vp.scale || 1);
+      const en = Math.atan2(tx[1], tx[0]);
+      const desde = (largo * trozo.desde) / it.str.length, ancho = Math.max(4, (largo * (trozo.hasta - trozo.desde)) / it.str.length);
+      return {
+        key: `${i}:${k}`,
+        active: i === matchIdx,
+        left: enX(tx[4] + desde * Math.cos(en)),
+        top: enY(tx[5] + desde * Math.sin(en) - h),
+        width: enX(ancho),
+        height: enY(h),
+        // El texto girado (cotas verticales, rotulos en diagonal) se resalta con su giro.
+        transform: Math.abs(en) > 0.01 ? `rotate(${en}rad)` : undefined,
+      };
+    }).filter(Boolean)));
+  }, [matches, matchIdx]);
+  const highlights = React.useMemo(() => resaltesDe(currentPage, vpInfo), [resaltesDe, currentPage, vpInfo]);
+
+  // EL HALLAZGO, A LA VISTA. Con zoom puesto, «siguiente» cambiaba de pagina pero la vista se quedaba donde estaba y la
+  // palabra resaltada podia quedar fuera. Si no se ve, se lleva al centro, una vez por hallazgo.
+  useEffect(() => {
+    const a = activaRef.current, cont = containerRef.current;
+    if (!a?.ir || a.page !== currentPage || !cont || !highlights.some(h => h.active)) return undefined;
+    const raf = requestAnimationFrame(() => {
+      const marca = wrapRef.current?.querySelector('[data-hallazgo]');
+      if (!marca) return;
+      a.ir = false;
+      const m = marca.getBoundingClientRect(), v = cont.getBoundingClientRect();
+      if (m.left >= v.left + 20 && m.right <= v.right - 20 && m.top >= v.top + 20 && m.bottom <= v.bottom - 20) return;
+      cont.scrollLeft += m.left + m.width / 2 - (v.left + v.width / 2);
+      cont.scrollTop += m.top + m.height / 2 - (v.top + v.height / 2);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [highlights, currentPage]);
 
   // ── EL ZOOM, COMO EN ACC ─────────────────────────────────────────────────
   //
@@ -1670,7 +1856,7 @@ export default function PDFViewer({ url, preparando = false,
     if (!cont || !hoja || !lienzo || !base) return;
     lienzo.style.width = `${base.width * escala}px`;
     lienzo.style.height = `${base.height * escala}px`;
-    escalaVisualRef.current = escala;
+    ponerEscalaVisual(escala);
     // Leer el rectangulo fuerza el recalculo, asi que la medida ya refleja el
     // tamaño nuevo. Dos vueltas bastan; la tercera es un seguro.
     for (let i = 0; i < 3; i++) {
@@ -1679,7 +1865,7 @@ export default function PDFViewer({ url, preparando = false,
       cont.scrollLeft += dx;
       cont.scrollTop += dy;
     }
-  }, []);
+  }, [ponerEscalaVisual]);
 
   // Detiene el zoom en marcha donde este. Con `confirmar`, esa escala pasa al
   // estado --y con ella el dibujado nitido--; sin el, quien llama pone la suya.
@@ -1701,6 +1887,9 @@ export default function PDFViewer({ url, preparando = false,
   const soltarDibujadoDeZoom = useCallback(() => {
     clearTimeout(renderDebounceRef.current);
     if (dibujoDeZoomRef.current) {
+      renderSequenceRef.current += 1;      // tambien si aun iba por el detalle y no habia empezado la hoja
+      dibujoDeZoomRef.current = false;
+      dibujoVigenteRef.current = null;
       try { renderTaskRef.current?.cancel(); } catch { /* ya termino */ }
     }
     // Tambien el detalle a medias; el que ya se ve se queda, acompañando a la hoja.
@@ -1738,6 +1927,7 @@ export default function PDFViewer({ url, preparando = false,
       anchoHoja: base.width, altoHoja: base.height,
       anchoVista: cont.clientWidth, altoVista: cont.clientHeight,
     });
+    if (seguidaRef.current.activa) limites.maximo = escalaMaxima(seguidaRef.current.disposicion, limites.maximo);
     const lnPedido = lnDestino !== null ? lnDestino : (motor.raf ? motor.lnObjetivo : lnAhora) + lnPaso;
     motor.lnObjetivo = objetivoDelZoom(lnPedido, lnAhora, limites);
     motor.lnActual = lnAhora;
@@ -1903,18 +2093,20 @@ export default function PDFViewer({ url, preparando = false,
   }, [currentPage, rotation, aplicarEscala, pararZoom, soltarDibujadoDeZoom]);
 
   // Ajustar a página / ancho según el tamaño real del contenedor
-  const fitTo = useCallback(async (mode) => {
+  // `porTamano`: no lo pidio nadie, cambio el sitio (la ventana, la barra lateral al aparecer). Leyendo, no se mueve de donde
+  // se iba: centraba la pagina y, si se habia empezado a bajar nada mas abrir, volvia arriba.
+  const fitTo = useCallback(async (mode, porTamano = false) => {
     const pdf = pdfDocRef.current, cont = containerRef.current;
     if (!pdf || !cont) return;
     try {
       const page = await pdf.getPage(currentPage);
       const vp1 = page.getViewport({ scale: 1, rotation: giroDeLaHoja(page, rotation) });
-      const sW = (cont.clientWidth - 64) / vp1.width;
-      const sH = (cont.clientHeight - 64) / vp1.height;
+      const encuadre = escalaDeEncuadre(mode, vp1, cont);
       // Un zoom a medio camino pisaria este encuadre en su siguiente fotograma.
       const habiaZoom = pararZoom(false);
+      const leyendo = seguidaRef.current, ancla = leyendo.ancla();
       fitModeRef.current = mode;
-      escalaVisualRef.current = Math.max(0.2, mode === 'width' ? sW : Math.min(sW, sH));
+      ponerEscalaVisual(encuadre);
       setFitMode(mode);
       setDesplazamiento({ x: 0, y: 0 });
       // EL LIENZO, A SU TAMAÑO EN EL ACTO. El centrado de abajo mide el scroll en
@@ -1929,13 +2121,15 @@ export default function PDFViewer({ url, preparando = false,
       }
       // Con holgura alrededor, encuadrar tiene que dejar la hoja EN EL CENTRO
       // de esa holgura; si no, apareceria pegada a una esquina.
-      requestAnimationFrame(() => {
+      // En la lectura seguida, por donde se iba leyendo.
+      if (leyendo.activa) leyendo.colocar(porTamano || ancla > 0 ? ancla : null, porTamano);
+      else requestAnimationFrame(() => {
         const c = containerRef.current;
-        if (!c) return;
+        if (!c || seguidaRef.current.activa) return;
         c.scrollLeft = (c.scrollWidth - c.clientWidth) / 2;
         c.scrollTop = (c.scrollHeight - c.clientHeight) / 2;
       });
-      setScale(Math.max(0.2, mode === 'width' ? sW : Math.min(sW, sH)));
+      setScale(encuadre);
       // EL DIBUJADO NITIDO SE FUERZA SOLO SI SE CORTO UN ZOOM: ese zoom abandono
       // el suyo al empezar (ver `escalaFijada`). Sin zoom en marcha basta con
       // `setScale`: si la escala no cambia, la hoja dibujada ya es la buena.
@@ -1944,7 +2138,27 @@ export default function PDFViewer({ url, preparando = false,
       // produccion con 004122: 12,6 s de hilo ocupado despues de verse la hoja.
       if (habiaZoom) setEscalaFijada(n => n + 1);
     } catch { /* el documento puede estar cerrándose */ }
-  }, [currentPage, rotation, pararZoom]);
+  }, [currentPage, rotation, pararZoom, ponerEscalaVisual]);
+
+  // Una hoja nueva que no mide lo que la anterior: el mismo ajuste, para ella (lo pide renderPage). Devuelve su escala,
+  // o null si ya estaba bien o el usuario tiene su propio zoom, que se respeta.
+  useEffect(() => {
+    encuadrarRef.current = (clave, base, escalaActual) => {
+      const cont = containerRef.current, modo = fitModeRef.current;
+      if (!cont || modo === 'custom' || seguidaRef.current.activa) return null;
+      const escala = escalaDeEncuadre(modo, base, cont);
+      if (Math.abs(escala / escalaActual - 1) < 0.002) return null;
+      ponerEscalaVisual(escala);
+      if (canvasRef.current) {
+        canvasRef.current.style.width = `${base.width * escala}px`;
+        canvasRef.current.style.height = `${base.height * escala}px`;
+      }
+      cont.scrollLeft = (cont.scrollWidth - cont.clientWidth) / 2;
+      cont.scrollTop = (cont.scrollHeight - cont.clientHeight) / 2;
+      setScale(escala);
+      return escala;
+    };
+  }, [ponerEscalaVisual]);
 
   // Al abrir un documento, ajustarlo a la vista (no 100% arbitrario).
   //
@@ -1995,7 +2209,7 @@ export default function PDFViewer({ url, preparando = false,
     centrandoRef.current = performance.now();
     requestAnimationFrame(() => {
       const c = containerRef.current;
-      if (!c) return;
+      if (!c || seguidaRef.current.activa) return;
       centrandoRef.current = performance.now();
       c.scrollLeft = (c.scrollWidth - c.clientWidth) / 2;
       c.scrollTop = (c.scrollHeight - c.clientHeight) / 2;
@@ -2047,6 +2261,7 @@ export default function PDFViewer({ url, preparando = false,
           // Centrar en el acto (leer scrollWidth ya recalcula): sin esperar a un
           // fotograma, que con la ventana detras puede no llegar.
           centrandoRef.current = performance.now();
+          if (seguidaRef.current.activa) return;     // aun manda el anterior: al dejarlo se centra (ver eraSeguidaRef)
           cont.scrollLeft = (cont.scrollWidth - cont.clientWidth) / 2;
           cont.scrollTop = (cont.scrollHeight - cont.clientHeight) / 2;
         };
@@ -2083,12 +2298,12 @@ export default function PDFViewer({ url, preparando = false,
     if (!(vp1.width > 0)) return false;
     baseVpRef.current[`${currentPage}:${rotation}`] = { width: vp1.width, height: vp1.height };
     const escala = anchoEnPantalla / vp1.width;
-    escalaVisualRef.current = escala;
+    ponerEscalaVisual(escala);
     fitModeRef.current = 'custom';
     setFitMode('custom');
     setScale(escala);
     return true;
-  }, [currentPage, rotation]);
+  }, [currentPage, rotation, ponerEscalaVisual]);
 
   // Mantiene "ajustar a página/ancho" al redimensionar la ventana o el panel.
   const ultimaMedidaRef = useRef({ w: 0, h: 0 });
@@ -2111,7 +2326,10 @@ export default function PDFViewer({ url, preparando = false,
       //      cambio real no es un cambio.
       //   2. Nunca mientras se esta trayendo otro documento: reencuadrar lo
       //      que esta a punto de desaparecer no sirve para nada y ademas se ve.
-      const r = entrada.contentRect;
+      //
+      // LEYENDO, SE MIDE CON LA BARRA INCLUIDA: al pasar por una hoja mas ancha aparece la barra horizontal, y tomarlo por
+      // un cambio de ventana reajustaba el zoom solo, a media lectura.
+      const r = seguidaRef.current.activa ? { width: el.offsetWidth, height: el.offsetHeight } : entrada.contentRect;
       const ant = ultimaMedidaRef.current;
       if (Math.abs(r.width - ant.w) < 2 && Math.abs(r.height - ant.h) < 2) return;
       ultimaMedidaRef.current = { w: r.width, h: r.height };
@@ -2120,7 +2338,7 @@ export default function PDFViewer({ url, preparando = false,
         // Se vuelve a mirar AL DISPARAR, no al programar: en esos 120 ms el
         // usuario puede haber empezado a hacer zoom.
         if (ocupadoRef.current || fitModeRef.current === 'custom') return;
-        fitTo(fitModeRef.current);
+        fitTo(fitModeRef.current, true);
       }, 120);
     });
     ro.observe(el);
@@ -2214,6 +2432,17 @@ export default function PDFViewer({ url, preparando = false,
       }
       if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target?.tagName) || e.target?.isContentEditable) return;
       if (e.key === 'Escape' && searchOpen) { setSearchOpen(false); return; }
+      const cont = containerRef.current;
+      if (seguida.activa && cont && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', ' '].includes(e.key) && !e.ctrlKey && !e.metaKey) {
+        // Leyendo, las flechas mueven un poco y AvPag una pantalla; si la pagina cabe entera, AvPag pasa a la siguiente.
+        const haciaAbajo = e.key === 'ArrowDown' || e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey);
+        const flecha = e.key.startsWith('Arrow');
+        const cabe = (wrapRef.current?.offsetHeight || 0) <= cont.clientHeight;
+        e.preventDefault();
+        if (!flecha && cabe) goToPage(currentPage + (haciaAbajo ? 1 : -1));
+        else cont.scrollBy({ top: (haciaAbajo ? 1 : -1) * (flecha ? 90 : cont.clientHeight * 0.9), behavior: flecha ? 'auto' : 'smooth' });
+        return;
+      }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp') {
         e.preventDefault(); goToPage(currentPage - 1);
       } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'PageDown') {
@@ -2234,7 +2463,7 @@ export default function PDFViewer({ url, preparando = false,
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentPage, numPages, searchOpen, fitTo, goToPage, zoomIn, zoomOut, zoomDesdeElCentro]);
+  }, [currentPage, numPages, searchOpen, fitTo, goToPage, zoomIn, zoomOut, zoomDesdeElCentro, seguida.activa]);
 
   // LA RUEDA ES ZOOM EN CUALQUIER PUNTO DEL ESCENARIO, como en ACC: sobre la
   // hoja y sobre el margen gris.
@@ -2257,7 +2486,10 @@ export default function PDFViewer({ url, preparando = false,
     const container = containerRef.current;
     if (!container) return undefined;
     const alGirarLaRueda = (e) => {
+      // LECTURA SEGUIDA: la rueda baja, y lo hace el navegador. Con Ctrl (o el pellizco del panel tactil), zoom.
+      if (seguidaRef.current.activa && !e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
+      ultimoGestoRef.current = performance.now();
       zoomHacia({ lnPaso: pasoDeRueda(e) }, e.clientX, e.clientY);
     };
     container.addEventListener('wheel', alGirarLaRueda, { passive: false });
@@ -2273,8 +2505,11 @@ export default function PDFViewer({ url, preparando = false,
     if (!container) return undefined;
     let espera = 0;
     const alDesplazar = () => {
+      // En la lectura seguida el scroll lo mueve el navegador por su cuenta, y es justo cuando hay que preparar la
+      // pagina que viene: contarlo como gesto dejaba al taller parado mientras se bajaba, y llegaban en blanco.
+      if (!seguidaRef.current.activa) ultimoGestoRef.current = performance.now();
       clearTimeout(espera);
-      espera = setTimeout(() => dibujarDetalle(), 150);
+      espera = setTimeout(() => dibujarDetalle(), 100);
     };
     container.addEventListener('scroll', alDesplazar, { passive: true });
     // Y si cambia el tamaño de la vista (miniaturas, cinta, pantalla completa):
@@ -2314,6 +2549,7 @@ export default function PDFViewer({ url, preparando = false,
     // dibujar, no para panear.
     if (!conLaRueda && tool !== 'pan' && wrapRef.current && wrapRef.current.contains(e.target)) return;
     if (e.button !== 0 && e.button !== 1) return;
+    if (!conLaRueda && e.target.closest?.('.textLayer span, .pdf-enlace')) return;   // seleccionar texto o seguir un enlace
     e.preventDefault(); // Evitar scroll automático al usar click central
     pararZoom(true);    // arrastrar manda: un zoom a medio camino se detiene donde esta
     setIsDragging(true);
@@ -2324,6 +2560,13 @@ export default function PDFViewer({ url, preparando = false,
       scrollTop: containerRef.current.scrollTop
     };
   };
+
+  // Con una herramienta de marcar, la pagina bajo el raton pasa a ser la actual: las marcas se ponen en la hoja viva.
+  const herramientaRef = useRef(tool);
+  useEffect(() => { herramientaRef.current = tool; }, [tool]);
+  const elegirHoja = useCallback((p) => {
+    if (herramientaRef.current !== 'pan' && retenerRef.current() !== 'siempre') seguidaRef.current.elegir(p);
+  }, []);
 
   const handleMouseMove = (e) => {
     if (!isDragging) return;
@@ -2339,7 +2582,7 @@ export default function PDFViewer({ url, preparando = false,
   // medir o marcar activa, el doble clic es suyo (cierra la medida o el area).
   const alHacerDobleClic = (e) => {
     if (tool !== 'pan' || e.button !== 0) return;
-    if (e.target.closest && e.target.closest('button, a, input, select, textarea')) return;
+    if (e.target.closest && e.target.closest('button, a, input, select, textarea, .textLayer span')) return;
     e.preventDefault();
     verHojaEntera();
   };
@@ -2432,8 +2675,7 @@ export default function PDFViewer({ url, preparando = false,
                   setSearchQuery(v);
                   if (busquedaVivaRef.current) clearTimeout(busquedaVivaRef.current);
                   busquedaVivaRef.current = setTimeout(() => {
-                    if (v.trim().length >= 2) runSearch(v);
-                    else { setMatches([]); setMatchIdx(0); }
+                    runSearch(v);
                   }, 300);
                 }}
                 onKeyDown={e => {
@@ -2441,8 +2683,8 @@ export default function PDFViewer({ url, preparando = false,
                   if (e.key === 'Escape') setSearchOpen(false);
                 }} />
               <span className="pdf-search__count">
-                {searching ? 'Buscando…'
-                  : matches.length ? `${matchIdx + 1} de ${matches.length}`
+                {matches.length ? `${matchIdx + 1} de ${matches.length}${searching ? '…' : ''}`
+                  : searching ? searching
                   : searchQuery.trim().length >= 2 ? 'Sin resultados' : ''}
               </span>
               <button onClick={() => gotoMatch(-1)} disabled={!matches.length} title="Anterior (Shift+Enter)">‹</button>
@@ -2514,7 +2756,7 @@ export default function PDFViewer({ url, preparando = false,
               <ol className="pdf-indice">
                 {indice.map((e, k) => (
                   <li key={k}>
-                    <button className={`pdf-indice__e${e.pagina === currentPage ? ' es-actual' : ''}`}
+                    <button className={`pdf-indice__e${enElIndice.includes(k) ? ' es-actual' : ''}`}
                       style={{ paddingLeft: 12 + e.nivel * 14 }} disabled={!e.pagina}
                       onClick={() => e.pagina && goToPage(e.pagina)}>
                       <span>{e.titulo}</span>{e.pagina && <small>{e.pagina}</small>}
@@ -2523,8 +2765,8 @@ export default function PDFViewer({ url, preparando = false,
                 ))}
               </ol>
             ) : Array.from({ length: numPages }, (_, k) => k + 1).map(pageNum => (
-              <Thumbnail key={pageNum} pdf={pdfDocRef.current} pageNum={pageNum}
-                isActive={currentPage === pageNum} onClick={() => goToPage(pageNum)} />
+              <Thumbnail key={`${docNonce}:${pageNum}`} pdf={pdfDocRef.current} pageNum={pageNum}
+                isActive={currentPage === pageNum} onIr={goToPage} />
             ))}
           </div>
         )}
@@ -2551,7 +2793,7 @@ export default function PDFViewer({ url, preparando = false,
             {renderError && (
               <div className="pdf-render-error" role="alert">
                 <span>{renderError}</span>
-                <button type="button" onClick={renderPage}>Reintentar</button>
+                <button type="button" onClick={() => renderPage(true)}>Reintentar</button>
               </div>
             )}
 
@@ -2567,7 +2809,17 @@ export default function PDFViewer({ url, preparando = false,
                 provisional (vista previa o miniatura): entonces la hoja ligera
                 ya ocupa su sitio y es lo unico que se puede enseñar hasta que
                 pdf.js abra el fichero. */}
-            <div className={`pdf-page-pad${numPages || vistaPuesta || hayMosaico ? '' : ' sin-documento'}${esperandoDocumento ? ' esperando' : ''}`}>
+            <div ref={ponerPad} className={`pdf-page-pad${numPages || vistaPuesta || hayMosaico ? '' : ' sin-documento'}${esperandoDocumento ? ' esperando' : ''}${seguida.activa ? ' seguida' : ''}`}
+              style={seguida.activa ? cajaDe(seguida.disposicion, seguida.ancho) : undefined}>
+              {seguida.activa && (
+                <HojasDelDocumento taller={tallerDe(pdfDocRef.current)} disposicion={seguida.disposicion} medidaDe={seguida.medidaDe}
+                  tramo={seguida.tramo} rotacion={rotation} onElegir={elegirHoja}
+                  encima={(p) => (
+                    <CapaDeVecina pdf={pdfDocRef.current} pagina={p} rotacion={rotation} escala={escalaDeMarcas} datos={nodeId ? datosDeMarcas : null}
+                      resaltesDe={matches.length ? resaltesDe : null} userName={userName}
+                      versionDeLasMarcas={versionDeLasMarcas} versionVigente={versionVigente} />
+                  )} />
+              )}
               <div ref={wrapRef}
                 // ATENUADO HASTA QUE EL PLANO NUEVO ESTA PINTADO, no hasta
                 // que termina la descarga. Soltarlo antes hacia lo que el
@@ -2578,7 +2830,8 @@ export default function PDFViewer({ url, preparando = false,
                 // aparta `.esperando`), y durante el DIBUJADO se quiere ver
                 // como aparece, no verlo a media luz.
                 className="pdf-page"
-                style={{ transform: `translate(${desplazamiento.x}px, ${desplazamiento.y}px)` }}>
+                style={seguida.activa ? sitioDe(seguida.disposicion, currentPage, seguida.medidaDe(currentPage))
+                  : { transform: `translate(${desplazamiento.x}px, ${desplazamiento.y}px)` }}>
                 <canvas ref={canvasRef} />
                 {/* El detalle nitido de lo visible (ver dibujarDetalle). */}
                 <canvas ref={detalleRef} className="pdf-detalle" aria-hidden="true" />
@@ -2616,16 +2869,13 @@ export default function PDFViewer({ url, preparando = false,
                                cedeAlPdf={documentoAbierto && vectorDibujado === docNonce}
                                alEstado={alMosaico} />
                 )}
+                {documentoAbierto && numPages > 0 && (
+                  <CapaDeTexto key={docNonce} pdf={pdfDocRef.current} pagina={currentPage} rotacion={rotation}
+                    conTexto={tipoDeLectura === 'documento'} activa={tool === 'pan'} onIrAPagina={goToPage} />
+                )}
                 {/* Los resaltados de la busqueda y las marcas van POR ENCIMA de
                     las teselas (z-index 9 > 8): sin eso, con mosaico, no se verian. */}
-                {highlights.map(h => (
-                  <div key={h.key} style={{
-                    position: 'absolute', pointerEvents: 'none', zIndex: 9,
-                    left: h.left, top: h.top, width: h.width, height: h.height,
-                    background: h.active ? 'rgba(249,238,218,0.55)' : 'rgba(249,238,218,0.38)',
-                    outline: h.active ? '1px solid #d97757' : 'none', borderRadius: 2,
-                  }} />
-                ))}
+                <Resaltados lista={highlights} />
                 {/* EL OVERLAY DE MARCAS NO SE DESMONTA EN CADA REDIBUJADO.
                     Estaba condicionado a `vpInfo`, que se pone a NULO al
                     empezar cada dibujado -- asi que en cada zoom, cada cambio
@@ -2647,7 +2897,8 @@ export default function PDFViewer({ url, preparando = false,
                     color={markupColor} userName={userName} alGuardarMarca={(usado) => setMarkupColor(colorAlAzar(usado))}
                     versionDeLasMarcas={versionDeLasMarcas} versionVigente={versionVigente} onIrAVersion={onIrAVersion}
                     seleccion={seleccion} despachar={despachar} onIrAPagina={goToPage}
-                    onObservacionesDelPlano={setObsDelPlano} nombreDelDocumento={fileName} />
+                    onObservacionesDelPlano={setObsDelPlano} nombreDelDocumento={fileName}
+                    alTenerDatos={setDatosDeMarcas} enCursoRef={enCursoRef} />
                 )}
               </div>
             </div>
@@ -2780,6 +3031,10 @@ export default function PDFViewer({ url, preparando = false,
               el centro del CONTENIDO: al alejar la lamina y cambiar de plano
               aparecia lejos, fuera de la vista. Aqui el centro es el de lo que
               se ve, siempre. */}
+          {/* PASAR A UNA LAMINA PESADA: la hoja salia en blanco de uno a tres segundos sin nada que dijera que iba a venir. */}
+          {pageRendering && faltaLaHoja && !esperandoDocumento && (
+            <div className="pdf-dibujando" role="progressbar" aria-label="Dibujando la página" />
+          )}
           <div className={`pdf-espera-encima${esperandoDocumento ? ' se-ve' : ''}`}>
             <MarcaEsperando
                 porcentaje={loading && progress > 0 && progress < 100 ? progress : null} />
@@ -2796,6 +3051,11 @@ export default function PDFViewer({ url, preparando = false,
                 aria-pressed={fitMode === 'page'} title="Ajustar página (Ctrl+0)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M9 9l-2 2 2 2M15 9l2 2-2 2"/></svg></button>
               <button className="pdf-ico" onClick={() => fitTo('width')}
                 aria-pressed={fitMode === 'width'} title="Ajustar ancho"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/></svg></button>
+              {numPages > 1 && (
+                <button className="pdf-ico" onClick={alternarSeguida} aria-pressed={seguida.activa}
+                  title={seguida.activa ? 'Lectura seguida: la rueda baja (Ctrl + rueda, zoom)' : 'Lectura seguida: una página debajo de otra'}>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M6 2v6.5A1.5 1.5 0 0 0 7.5 10h9A1.5 1.5 0 0 0 18 8.5V2"/><path d="M6 22v-6.5A1.5 1.5 0 0 1 7.5 14h9a1.5 1.5 0 0 1 1.5 1.5V22"/></svg></button>
+              )}
             {/* Las medidas del papel (841 x 594 mm) tambien se retiraron a
                 peticion del dueno: en una carpeta de planos del mismo formato
                 repetian el mismo dato en cada uno. */}

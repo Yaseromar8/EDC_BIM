@@ -25,11 +25,11 @@
 // como hasta ahora, no se rompe nada.
 // ─────────────────────────────────────────────────────────────────────────
 import * as pdfjsLib from 'pdfjs-dist';
+import { acelerarTrazos } from './trazosLargos';
+import direccionDelTrabajador from './trabajadorPdf.js?worker&url';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.mjs',
-  import.meta.url,
-).toString();
+// El suyo, con las fotos sin su perfil de color al descomprimirlas (ver trabajadorPdf.js).
+pdfjsLib.GlobalWorkerOptions.workerSrc = direccionDelTrabajador;
 
 // Los recursos se copian al empaquetar (ver vite.config.js). Se descargan solo
 // cuando un documento los necesita: no pesan en el arranque.
@@ -47,9 +47,28 @@ export const RECURSOS_PDF = {
   standardFontDataUrl: `${BASE}standard_fonts/`,
 };
 
+// LAS FOTOS JPG LAS DESCOMPRIME CHROME, NO JAVASCRIPT (24-dic-2026, docs/archivos/33).
+//
+// Las laminas con ortofoto o con muchas imagenes gastaban ahi casi todo su tiempo: en el PDF de sustento, la mitad de
+// lo que tardaba en salir la hoja (8,1 -> 4,2 s; 3,3 -> 1,6 s), con la misma imagen (menos de un 0,03 % de pixeles
+// cambia algo). pdf.js 5 lo trae apagado en Chrome por dos fallos de versiones viejas del navegador (374807001 y
+// 378869810); pdf.js 6 ya lo enciende para todos. Aqui, solo en versiones recientes; en las demas decide pdf.js.
+const VERSION_DE_CHROME = typeof navigator === 'undefined' ? 0
+  : Number((/Chrom(?:e|ium)\/(\d+)/.exec(navigator.userAgent) || [])[1]) || 0;
+if (VERSION_DE_CHROME >= 140) {
+  RECURSOS_PDF.isImageDecoderSupported = true;
+  // Y CUANTO CABE EN UN LIENZO SE LE DICE, no se averigua. Sin esta cifra pdf.js lo prueba creando un lienzo gigante por
+  // cada imagen mayor que la anterior y leyendolo de vuelta: 0,1 a 0,45 s por lamina. Es el tope de Chrome (2^28 px),
+  // el mismo que encontraba probando: ninguna imagen pierde resolucion.
+  RECURSOS_PDF.canvasMaxAreaInBytes = 2 ** 30;
+}
+
 /** Abre un PDF con la biblioteca bien configurada. */
 export function abrirPdf(opciones) {
-  return pdfjsLib.getDocument({ ...RECURSOS_PDF, ...opciones });
+  const tarea = pdfjsLib.getDocument({ ...RECURSOS_PDF, ...opciones });
+  // Los trazos enormes, por tandas (utils/trazosLargos.js). Se engancha con la primera pagina, antes de dibujar nada.
+  tarea.promise.then((pdf) => pdf.getPage(1)).then((p) => acelerarTrazos(p, pdfjsLib.OPS.constructPath)).catch(() => {});
+  return tarea;
 }
 
 export { pdfjsLib };
