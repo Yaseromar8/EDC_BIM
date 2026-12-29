@@ -1,7 +1,7 @@
 // PdfToolsOverlay.jsx — Capa de ingeniería sobre PDF.js
 // Mediciones (distancia/área/conteo), anotaciones (nube, flecha, rect, lápiz, texto)
 // y calibración de escala. Geometrías en coordenadas PDF (independientes del zoom).
-import React, { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useLayoutEffect, useMemo } from 'react';
 import toast from 'react-hot-toast';
 import { API } from '../utils/helpers';
 import { createPortal } from 'react-dom';
@@ -9,7 +9,7 @@ import { apiFetch } from '../utils/apiFetch';
 import { ventanaDe, cabeEn, escalaParaGuardar, escalaDeLaMarca, medidaDelPlano, sigueEnSuDibujo, largoReal, areaReal, totales, escalasDistintas, textoDeEscala } from '../utils/escalasDelPlano';
 import useEscalasDelPlano from '../hooks/useEscalasDelPlano';
 import { RecuadrosDeEscala, BarraDeEscala } from './EscalaDelPlano';
-import { useMarcoDelLector } from '../utils/contextoDelLector';
+import { useMarcoDelLector, useRanuraDelLector } from '../utils/contextoDelLector';
 import { PanelDeMarca, DialogoDeSello } from './MarcaConEnlace';
 import BarraDeMarca from './BarraDeMarca';
 import ObservacionesDelPlano from './ObservacionesDelPlano';
@@ -23,6 +23,11 @@ import { estadoDeSello, fechaCorta } from '../utils/marcasConEnlace';
 import { SIN_SELECCION, pedidoAlPanel, pedidoALaBarra } from '../utils/seleccionDelLector';
 import { RotuloDeIncidencia, RotuloDeNube } from './nubes/RotulosDeLaHoja';
 import LeyendaDeNubes from './nubes/LeyendaDeNubes';
+import { confirmAction } from '../utils/confirm';
+import useMarcasSinGuardar from '../hooks/useMarcasSinGuardar';
+import { idProvisional } from '../utils/marcasPendientes';
+import { crearHistorial, cambioEntre, conCambio, vuelveIgual } from '../utils/historialDeMarcas';
+import { AvisoSinGuardar, BarraSinGuardar } from './MarcasSinGuardar';
 
 // El nombre de cada tipo de marca, para quien navega con el teclado o un lector de pantalla.
 const NOMBRE_DE_MARCA = { cloud: 'Nube', rect: 'Rectángulo', arrow: 'Flecha', text: 'Texto', pen: 'Trazo',
@@ -162,11 +167,11 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
                                          // `leerEscalas(pagina)`: las que trae el PDF (docs/archivos/36). null = aún no está abierto.
                                          leerEscalas = null }) {
   const [propias, setMarkups] = useState([]);          // todos los del documento
-  const markups = datos?.markups || propias;
   const [calibracionesPropias, setCalibrations] = useState({}); // { page: {units_per_pdf, display_unit} }
   const calibrations = datos?.calibrations || calibracionesPropias;
   const [draft, setDraft] = useState(null);            // figura en construcción
-  const [textDraft, setTextDraft] = useState(null);    // { px, py } posición de input de texto
+  const [textDraft, setTextDraft] = useState(null);    // { p } donde se escribe un texto
+  const casilla = useRef(null);                         // la casilla de ese texto
   const [calibAsk, setCalibAsk] = useState(null);      // { p1, p2 } pidiendo distancia real
   const [recalibrar, setRecalibrar] = useState(false);  // «Cambiar» la escala ya fijada
   // LO ELEGIDO (la marca y su barra, el panel del plano) lo lleva el lector en UNA máquina de estados
@@ -185,7 +190,6 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   // levantando (fantasma, gris) y el pedido al panel del plano (abrir el alta con un pin, o una incidencia).
   const [obsPropias, setObsPlano] = useState([]);
   const obsPlano = datos?.obsPlano || obsPropias;
-  useEffect(() => { alTenerDatos?.({ markups, calibrations, obsPlano }); }, [alTenerDatos, markups, calibrations, obsPlano]);
   const [pinPendiente, setPinPendiente] = useState(null);
   const [abiertaDelPlano, setAbiertaDelPlano] = useState(null);
   // Lo que cambia en las nubes (en la barra o en el panel) se ve en la hoja: se vuelven a pedir sus marcas.
@@ -198,9 +202,17 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   // LAS MARCAS SON DE LA VERSIÓN QUE SE MIRA (migración 36). Sin versión (enlace compartido, banco viejo),
   // como antes: todas las del documento.
   const versionId = versionDeLasMarcas?.id || null;
+  // LO QUE AÚN NO ESTÁ EN EL SERVIDOR se ve con las demás y no se pierde (docs/archivos/39).
+  const sinGuardar = useMarcasSinGuardar({ API, quien: userName || '', nodeId, versionId, activo: !datos,
+    alGuardarse: (p, r) => alGuardarse(p, r) });
+  const markups = useMemo(() => datos?.markups || (sinGuardar.deAqui.length
+    ? [...propias, ...sinGuardar.deAqui.map(p => ({ ...p.marca, _unsaved: true, _fallo: !!p.fallo, _motivo: p.motivo || null }))]
+    : propias), [datos, propias, sinGuardar.deAqui]);
+  useEffect(() => { alTenerDatos?.({ markups, calibrations, obsPlano }); }, [alTenerDatos, markups, calibrations, obsPlano]);
   const vigenteId = versionVigente?.id || null;
   const enVigente = !versionId || !vigenteId || String(versionId) === String(vigenteId);
   const marco = useMarcoDelLector();
+  const ranura = useRanuraDelLector();
   const svgRef = useRef(null);
   const draftRef = useRef(null);
   draftRef.current = draft;
@@ -296,70 +308,185 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   const toScr = useCallback((p) => vp.convertToViewportPoint(p[0], p[1]), [vp]);
 
   // ── Persistencia ──
-  // Devuelve el id guardado (o null), para abrir enseguida el panel de una foto o un sello recién puestos.
-  const saveMarkup = async (kind, geometry, text = null, extra = {}) => {
-    const style = { color, ...extra };
-    const local = { id: `tmp_${Date.now()}`, page, kind, geometry, style, text, created_by: userName,
-                    created_at: new Date().toISOString(), publicado: false, citas: [], fotos: [], _unsaved: true,
-                    version_id: versionId, version_number: versionDeLasMarcas?.version_number ?? null };
-    setMarkups(prev => [...prev, local]);
-    try {
-      const r = await apiFetch(`${API}/api/pdf/markups`, {
-        method: 'POST',
-        body: JSON.stringify({ node_id: nodeId, model_urn: projectPrefix, page, kind, geometry, style, text, user: userName,
-                               version_id: versionId })
-      });
-      if (r.status === 404) throw new Error('endpoint-404');
-      const d = await r.json();
-      // `puede_unirse_a`: a qué incidencias puede ir una nube recién dibujada (la regla es del servidor).
-      if (d.success) {
-        setMarkups(prev => prev.map(m => m.id === local.id
-          ? { ...m, id: d.id, _unsaved: false, ...(d.puede_unirse_a?.length ? { puede_unirse_a: d.puede_unirse_a } : {}) }
-          : m));
-        alGuardarMarca?.(style.color);      // la próxima marca, de otro color de la paleta
-        return d.id;
-      }
-      throw new Error(d.error || 'fallo');
-    } catch (e) {
-      // No borramos la anotación: el usuario no pierde su trabajo en la sesión.
-      // Queda marcada como no-guardada (no sobrevive a recargar hasta que el
-      // backend responda). Mensaje accionable según el tipo de fallo.
-      if (String(e.message).includes('404')) {
-        toast.error('Backend desactualizado: reinícialo para guardar anotaciones.', { duration: 5000 });
-      } else {
-        toast.error('No se pudo guardar la anotación (revisa el backend).');
-      }
-    }
+  // DESHACER (docs/archivos/39): los actos de esta sesión en este documento. Con otro, u otra versión, se empieza de cero.
+  const historial = useRef(null);
+  historial.current ??= crearHistorial();
+  useEffect(() => { historial.current.vaciar(); }, [nodeId, versionId]);
+  const sigueAqui = useRef(null);
+  sigueAqui.current = `${nodeId}:${versionId || ''}`;
+
+  const apuntar = (acto) => { toast.dismiss('marca-suprimida'); historial.current.apuntar(acto); };
+
+  // Una marca pendiente ya está en el servidor, ahora o en un reintento.
+  const alGuardarse = (p, r) => {
+    if (p.cancelada) { apiFetch(`${API}/api/pdf/markups/${r.id}`, { method: 'DELETE' }).catch(() => {}); return; }
+    historial.current.renombrar(p.id, r.id);
+    if (`${p.cuerpo.node_id}:${p.cuerpo.version_id || ''}` !== sigueAqui.current) return;
+    setMarkups(prev => [...prev.filter(m => m.id !== r.id),
+      { ...p.marca, id: r.id, _unsaved: false, ...(r.puede_unirse_a?.length ? { puede_unirse_a: r.puede_unirse_a } : {}) }]);
+    if (elegida === p.id) elegirId(r.id);
   };
 
-  const deleteMarkup = async (m) => {
+  // Devuelve el id guardado (o null), para abrir enseguida el panel de una foto o un sello recién puestos.
+  const guardarMarca = async (marca) => {
+    const { page: pagina, kind, geometry, style, text, version_id } = marca;
+    const r = await sinGuardar.enviar(marca, { node_id: nodeId, model_urn: projectPrefix, page: pagina, kind, geometry, style, text,
+                                               user: userName, version_id });
+    if (r.id) return r.id;
+    if (r.motivo) toast.error(r.motivo, { id: 'marca-sin-guardar' });
+    return null;
+  };
+  const saveMarkup = async (kind, geometry, text = null, extra = {}) => {
+    const style = { color, ...extra };
+    const local = { id: idProvisional(), page, kind, geometry, style, text, created_by: userName,
+                    created_at: new Date().toISOString(), publicado: false, citas: [], fotos: [],
+                    version_id: versionId, version_number: versionDeLasMarcas?.version_number ?? null };
+    apuntar({ que: 'crear', id: local.id });
+    const id = await guardarMarca(local);
+    if (id) alGuardarMarca?.(style.color);      // la próxima marca, de otro color de la paleta
+    return id;
+  };
+
+  // Devuelve si se borró. Una que no llegó a guardarse solo se tacha de este equipo.
+  const quitarMarca = async (m) => {
+    if (String(m.id).startsWith('tmp_')) { sinGuardar.descartar(m.id); return true; }
     setMarkups(prev => prev.filter(x => x.id !== m.id));
     try {
       const r = await apiFetch(`${API}/api/pdf/markups/${m.id}`, { method: 'DELETE' });
       if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error); }
+      return true;
     } catch (e) {
       toast.error(e.message || 'No se pudo eliminar');
-      setMarkups(prev => [...prev, m]);
+      setMarkups(prev => (prev.some(x => x.id === m.id) ? prev : [...prev, m]));
+      return false;
     }
+  };
+  const deleteMarkup = (m) => {
+    const igual = vuelveIgual(m, userName);
+    const hecho = quitarMarca(m);
+    if (!igual) { historial.current.olvidar(m.id); return; }
+    const acto = { que: 'borrar', id: m.id, marca: m, hecho };
+    apuntar(acto);
+    toast((t) => (
+      <span className="marca-suprimida">Marca suprimida
+        <button type="button" onClick={() => { toast.dismiss(t.id); if (historial.current.ultimo() === acto) deshacerAhora.current(); }}>Deshacer</button>
+      </span>
+    ), { id: 'marca-suprimida', duration: 6000 });
+    hecho.then(ok => { if (!ok) { toast.dismiss('marca-suprimida'); historial.current.quitar(acto); } });
+  };
+
+  // LOS CAMBIOS DE UNA MARCA VAN EN FILA: deshacer enseguida no puede llegar al servidor antes que lo que deshace.
+  const fila = useRef(Promise.resolve());
+  const pedirCambio = (m, cambio, acto) => {
+    setMarkups(prev => prev.map(x => (x.id === m.id ? conCambio(x, cambio) : x)));
+    fila.current = fila.current.then(async () => {
+      try {
+        const r = await apiFetch(`${API}/api/pdf/markups/${m.id}`, { method: 'PATCH', body: JSON.stringify(cambio) });
+        const d = await r.json();
+        if (!r.ok || !d.success) throw new Error(d.error || 'No se pudo cambiar la marca.');
+      } catch (err) {
+        if (acto) historial.current.quitar(acto);
+        const vuelta = cambio === acto?.antes ? acto?.despues : acto?.antes;
+        if (vuelta) setMarkups(prev => prev.map(x => (x.id === m.id ? conCambio(x, vuelta) : x)));
+        toast.error(err.message || 'No se pudo cambiar la marca.');
+      }
+    });
+  };
+
+  const irA = (pagina) => { if (pagina !== page) onIrAPagina?.(pagina); };
+  const recrear = (marca, viejo) => {
+    irA(marca.page);
+    if (sinGuardar.recuperar(viejo)) return;
+    const nueva = { ...marca, id: idProvisional(), created_at: new Date().toISOString(), _unsaved: undefined, _fallo: undefined, _motivo: undefined };
+    historial.current.renombrar(viejo, nueva.id);
+    guardarMarca(nueva);
+  };
+  const deshacer = async (rehacer = false) => {
+    const h = historial.current;
+    const acto = rehacer ? h.rehacer() : h.deshacer();
+    toast.dismiss('marca-suprimida');
+    if (!acto) return;
+    soltar();
+    if (acto.que === (rehacer ? 'crear' : 'borrar')) {            // vuelve a la hoja
+      if (acto.hecho && !(await acto.hecho)) return;              // no llegó a borrarse: ya está
+      recrear(acto.marca, acto.id);
+      return;
+    }
+    const m = markups.find(x => x.id === acto.id);
+    if (!m) { h.olvidar(acto.id); return; }
+    irA(m.page);
+    if (acto.que !== 'cambiar') {                                 // se va de la hoja
+      if (!vuelveIgual(m, userName)) {
+        h.olvidar(m.id);
+        toast('Esa marca ya está publicada o tiene comentarios, referencias o fotos. Para quitarla, suprímela desde su menú.');
+        return;
+      }
+      acto.marca = m;
+      acto.hecho = quitarMarca(m);
+    } else if (editable(m)) pedirCambio(m, rehacer ? acto.despues : acto.antes, acto);
+    else { h.olvidar(m.id); toast('Esa marca ya no se puede cambiar: está publicada o tiene una observación abierta.'); }
+  };
+  const deshacerAhora = useRef(null);
+  deshacerAhora.current = deshacer;
+  const quitarUltimoPunto = () => setDraft(prev => (prev?.points?.length > 1 && !prev.dragging
+    ? { ...prev, points: prev.points.slice(0, -1) } : null));
+  // Lo que cambia su barra (color, grosor, texto…) también se deshace.
+  const alCambiarMarca = (nueva) => {
+    const m = markups.find(x => x.id === nueva.id);
+    const c = m && cambioEntre(m, nueva);
+    if (c) apuntar({ que: 'cambiar', id: nueva.id, ...c });
+    setMarkups(prev => prev.map(x => (x.id === nueva.id ? { ...x, ...nueva } : x)));
+  };
+
+  // EL TEXTO NO SE PIERDE: pulsar en otro sitio lo guarda, como Intro; Escape lo deja.
+  const escribiendo = useRef(null);
+  escribiendo.current = textDraft;
+  const cerrarTexto = (guardar) => {
+    const t = escribiendo.current;
+    if (!t) return false;
+    escribiendo.current = null;
+    const v = (casilla.current?.value || '').trim();
+    setTextDraft(null);
+    if (!guardar || !v) return false;
+    saveMarkup('text', { p: t.p }, v);
+    return true;
   };
 
   // SUPR BORRA LA MARCA ELEGIDA (29-oct-2026, estuche compacto): «Borrar marca» ya no es una herramienta del
   // estuche. Como en el panel, solo su autor la borra; con una observación viva el servidor la rechaza (409).
+  // Ctrl+Z y Ctrl+Y deshacen y rehacen; con un trazo a medias, Ctrl+Z y Retroceso le quitan el último punto.
+  const suprimirElegida = async () => {
+    const m = markups.find(x => x.id === elegida);
+    if (!m || !userName || m.created_by !== userName) return;
+    if (!vuelveIgual(m, userName) && !observacionViva(m.observacion) && !(await confirmAction({
+      title: `¿Suprimir esta ${(NOMBRE_DE_MARCA[m.kind] || 'marca').toLowerCase()}?`, confirmText: 'Suprimir', danger: true,
+      message: 'Está publicada o tiene comentarios, referencias o fotos: no se podrá deshacer.' }))) return;
+    soltar();
+    deleteMarkup(m);
+  };
+  const teclas = useRef(null);
+  teclas.current = (e) => {
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    const dialogo = t?.closest?.('[role="dialog"], [role="alertdialog"]');
+    if (!svgRef.current || (dialogo && !dialogo.contains(svgRef.current))) return;      // la tecla es de ese diálogo
+    const k = e.key.toLowerCase();
+    const mando = (e.ctrlKey || e.metaKey) && !e.altKey;
+    const deshace = mando && k === 'z' && !e.shiftKey, rehace = mando && (k === 'y' || (k === 'z' && e.shiftKey));
+    const quita = k === 'delete' || k === 'backspace';
+    if (!deshace && !rehace && !quita) return;
+    if (draftRef.current) { if (deshace || k === 'backspace') { e.preventDefault(); quitarUltimoPunto(); } return; }
+    if (arrastre || calibAsk || selloEn) return;
+    if (quita) { if (elegida != null) { e.preventDefault(); suprimirElegida(); } return; }
+    e.preventDefault();
+    deshacer(rehace);
+  };
   useEffect(() => {
-    if (elegida == null) return undefined;
-    const alTeclear = (e) => {
-      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
-      const t = e.target;
-      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
-      const m = markups.find(x => x.id === elegida);
-      if (!m || String(m.id).startsWith('tmp_') || !userName || m.created_by !== userName) return;
-      e.preventDefault();
-      despachar({ tipo: 'soltarMarca' });
-      deleteMarkup(m);
-    };
+    if (datos) return undefined;
+    const alTeclear = (e) => teclas.current(e);
     window.addEventListener('keydown', alTeclear);
     return () => window.removeEventListener('keydown', alTeclear);
-  }, [elegida, markups, userName, despachar]);
+  }, [datos]);
 
   // Publicar o retirar: un acto de su autor (GAP 02). Desde el panel de la marca.
   const publicarMarkup = async (m) => {
@@ -422,16 +549,11 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
       toast.error('Esa medida es de otro dibujo, con otra escala. Mídela de nuevo ahí.');
       return;
     }
-    setMarkups(prev => prev.map(x => (x.id === a.id ? { ...x, geometry: a.geo } : x)));
-    apiFetch(`${API}/api/pdf/markups/${a.id}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ geometria: a.geo }),
-    }).then(r => r.json().then(d => ({ ok: r.ok, d }))).then(({ ok, d }) => {
-      if (!ok || !d.success) throw new Error(d.error || 'No se pudo mover la marca.');
-      setMarkups(prev => prev.map(x => (x.id === a.id ? { ...x, geometry: d.markup.geometry } : x)));
-    }).catch(err => {
-      setMarkups(prev => prev.map(x => (x.id === a.id ? { ...x, geometry: a.geo0 } : x)));
-      toast.error(err.message || 'No se pudo mover la marca.');
-    });
+    const m = markups.find(x => x.id === a.id);
+    if (!m) return;
+    const acto = { que: 'cambiar', id: a.id, antes: { geometria: a.geo0 }, despues: { geometria: a.geo } };
+    apuntar(acto);
+    pedirCambio(m, acto.despues, acto);
   };
   const empezarArrastre = (m, indice = null) => (e) => {
     if (e.button !== 0) return;
@@ -452,8 +574,9 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
       setArrastre(a);
     };
     const quitar = () => {
-      window.removeEventListener('pointermove', alMover);
-      window.removeEventListener('pointerup', alSoltar);
+      window.removeEventListener('pointermove', alMover, true);
+      window.removeEventListener('pointerup', alSoltar, true);
+      window.removeEventListener('pointercancel', cancelar, true);
       soltarArrastre.current = null;
     };
     const alSoltar = (ev) => {
@@ -462,9 +585,12 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
       setArrastre(null);
       guardarArrastre(a);
     };
-    window.addEventListener('pointermove', alMover);
-    window.addEventListener('pointerup', alSoltar);
-    soltarArrastre.current = () => { quitar(); setArrastre(null); };
+    const cancelar = () => { quitar(); setArrastre(null); };
+    // En captura: la barra de la marca para los eventos, y soltarla encima de ella no la guardaba (29-dic-2026).
+    window.addEventListener('pointermove', alMover, true);
+    window.addEventListener('pointerup', alSoltar, true);
+    window.addEventListener('pointercancel', cancelar, true);
+    soltarArrastre.current = cancelar;
   };
 
   // ── Interacción de dibujo ──
@@ -489,7 +615,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
       return;
     }
     if (tool === 'stamp') { setSelloEn({ p }); return; }
-    if (tool === 'text') { setTextDraft({ p }); return; }
+    if (tool === 'text') { if (!cerrarTexto(true)) setTextDraft({ p }); return; }
     if (tool === 'cloudpoly') {
       setDraft(prev => ({ kind: 'cloudpoly', points: prev?.kind === 'cloudpoly' ? [...prev.points, p] : [p], cursor: p }));
       return;
@@ -585,7 +711,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   useEffect(() => {
     const onKey = (e) => {
       if (e.key !== 'Escape') return;
-      setDraft(null); setTextDraft(null); setCalibAsk(null); setSelloEn(null);
+      setDraft(null); escribiendo.current = null; setTextDraft(null); setCalibAsk(null); setSelloEn(null);
       setTool('pan');
     };
     window.addEventListener('keydown', onKey);
@@ -623,7 +749,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
     if (tool === 'erase') deleteMarkup(m);
     // Una NUBE de una incidencia abre también su panel, en ella (el dueño: «cuando le hago clic a la nube no se abre el
     // panel»): lo resuelve «elegirMarca».
-    else if (tool === 'pan' && !String(m.id).startsWith('tmp_')) elegir(m, que);
+    else if (tool === 'pan' && (m._fallo || !m._unsaved)) elegir(m, que);
   };
   // Con el teclado (Intro o espacio), lo mismo que con el clic (docs/archivos/25, P9).
   const alTeclearMarca = (m) => (e) => {
@@ -656,7 +782,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
   // 40 %. Los pines y la barra de la marca no: son para pulsar.
   const esc = Math.min(1, Math.max(0.4, (vpInfo.w || 700) / 700));
   // Las nubes y los pines se eligen también con el teclado: con «Seleccionar» están en el orden del tabulador.
-  const enfocable = (m) => (tool === 'pan' && !String(m.id).startsWith('tmp_')
+  const enfocable = (m) => (tool === 'pan' && (m._fallo || !m._unsaved)
     ? { tabIndex: 0, role: 'button', 'aria-label': `${NOMBRE_DE_MARCA[m.kind] || 'Marca'}${m.nube_numero != null ? ` ${m.nube_numero}` : ''}${m.observacion?.codigo ? ` de ${m.observacion.codigo}` : ''}`,
         onKeyDown: alTeclearMarca(m), className: 'marca-enfocable' }
     : {});
@@ -673,6 +799,9 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
       onClick: tocable ? alTocar(m) : undefined,
       onPointerDown: arrastrable ? empezarArrastre(m) : undefined,
     };
+    // UNA LÍNEA SE ELIGE SIN ACERTAR EN EL TRAZO: 7 px a cada lado en pantalla, a cualquier zoom.
+    const facil = tocable && !datos ? { stroke: 'transparent', strokeWidth: 14 * porPixel, fill: 'none', 'data-facil': '',
+      style: { ...common.style, pointerEvents: 'stroke' }, onClick: common.onClick, onPointerDown: common.onPointerDown } : null;
     const g = m.geometry || {};
     if (m.kind === 'foto' && g.p) {
       // El marcador de cámara y, delante, el abanico de lo que se fotografió (0° = arriba en la hoja).
@@ -731,6 +860,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
           {m.kind === 'area'
             ? <polygon points={pts.map(p => p.join(',')).join(' ')} {...common} fill={c + '22'} />
             : <polyline points={pts.map(p => p.join(',')).join(' ')} {...common} strokeWidth={2 * grosorDe(m)} />}
+          {facil && m.kind !== 'area' && <polyline points={pts.map(p => p.join(',')).join(' ')} {...facil} />}
           {m.kind !== 'pen' && (
             <text x={mid[0] + 6} y={mid[1] - 6} fontSize="13" fontWeight="700" fill={c} stroke="#fff" strokeWidth="3" paintOrder="stroke" style={{ pointerEvents: 'none' }}>
               {(m.kind === 'measure' ? lenLabel : areaLabel)(g.points, escalaDeLaMarca(m, cal))}
@@ -756,6 +886,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
       return (
         <g key={m.id}>
           <line x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} {...common} strokeWidth={2.5 * grosorDe(m)} />
+          {facil && <line x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} {...facil} />}
           <polygon points={`${b[0]},${b[1]} ${b[0] - h * Math.cos(ang - 0.45)},${b[1] - h * Math.sin(ang - 0.45)} ${b[0] - h * Math.cos(ang + 0.45)},${b[1] - h * Math.sin(ang + 0.45)}`}
             fill={c} style={common.style} onClick={common.onClick} onPointerDown={common.onPointerDown} pointerEvents={tocable ? 'all' : 'none'} />
         </g>
@@ -1038,7 +1169,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
         onDoubleClick={onDoubleClick}
       >
         {conPlano && <RecuadrosDeEscala ventanas={ventanas} activa={ventanaActiva} aPantalla={toScr} />}
-        {pageMarkups.map(renderMarkup)}
+        {pageMarkups.map((m, i) => (m._fallo ? <g key={m.id} opacity="0.55">{renderMarkup(m, i)}</g> : renderMarkup(m, i)))}
         {renderEnlaces()}
         {renderTiradores()}
         {renderDraft()}
@@ -1061,16 +1192,26 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
         </div>,
       )}
 
+      <AvisoSinGuardar pendientes={sinGuardar.deAqui} onReintentar={() => sinGuardar.reintentar(true)}
+        onVer={(p) => { onIrAPagina?.(p.marca.page); elegirId(p.id); }} />
+
       {/* LA LEYENDA DEL PLANO (doc 23 §6.4): quién es cada color, en el marco del lector. */}
       <LeyendaDeNubes marcas={markups} />
 
       {/* El panel de la marca elegida: referencias, fotos, sello, publicar y borrar. */}
-      {marcaElegida && marcaElegida.page === page && marcaElegida.kind !== 'foto' && (() => {
+      {marcaElegida && marcaElegida.page === page && (marcaElegida._unsaved || marcaElegida.kind !== 'foto') && (() => {
         // EL MENÚ DE LA MARCA (2-nov-2026, como ACC): junto a la marca, no un panel. Encima de su caja, o debajo si no
         // cabe; dentro de la hoja.
         const k = cajaDe(marcaElegida);
         if (!k) return null;
         const arriba = k.y > 56;
+        const oculta = arrastre?.movido ? { visibility: 'hidden' } : null;      // mientras se arrastra, no estorba
+        if (marcaElegida._unsaved) {
+          return <BarraSinGuardar motivo={marcaElegida._motivo} onReintentar={() => sinGuardar.reintentar(true)}
+            onSuprimir={() => { soltar(); deleteMarkup(marcaElegida); }} onCerrar={soltar}
+            posicion={{ left: `${Math.max(0, Math.min(100, (k.x / vpInfo.w) * 100))}%`,
+                        top: arriba ? `calc(${(k.y / vpInfo.h) * 100}% - 48px)` : `calc(${(k.y2 / vpInfo.h) * 100}% + 10px)` }} />;
+        }
         return (
           <BarraDeMarca key={marcaElegida.id} API={API} obra={projectPrefix} marca={marcaElegida} colores={COLORS}
             onAbrirIncidencia={marcaElegida.observacion?.id
@@ -1083,15 +1224,15 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
             revisionSugerida={(/(?:^|[-_ .])([A-Z]\d{1,2})(?=\.[a-z0-9]+$|[-_ ])/i.exec(nombreDelDocumento || '') || [])[1] || ''}
             pedido={pedidoALaBarra(seleccion)}
             esAutor={!!userName && marcaElegida.created_by === userName} editable={editable(marcaElegida)}
-            posicion={{ left: `${Math.max(0, Math.min(100, (k.x / vpInfo.w) * 100))}%`,
+            posicion={{ ...oculta, left: `${Math.max(0, Math.min(100, (k.x / vpInfo.w) * 100))}%`,
                         top: arriba ? `calc(${(k.y / vpInfo.h) * 100}% - 48px)` : `calc(${(k.y2 / vpInfo.h) * 100}% + 10px)` }}
-            bajoLaMarca={{ left: `${Math.max(0, Math.min(100, (k.x / vpInfo.w) * 100))}%`,
+            bajoLaMarca={{ ...oculta, left: `${Math.max(0, Math.min(100, (k.x / vpInfo.w) * 100))}%`,
                            top: `calc(${(k.y2 / vpInfo.h) * 100}% + ${arriba ? 8 : 52}px)` }}
             versionVigente={versionVigente?.version_number ?? null}
             onLlevar={vigenteId && marcaElegida.version_id && String(marcaElegida.version_id) !== String(vigenteId)
               ? () => llevarMarca(marcaElegida) : null}
             onDuplicar={() => duplicarMarca(marcaElegida)}
-            onCambio={(nueva) => setMarkups(prev => prev.map(x => x.id === nueva.id ? { ...x, ...nueva } : x))}
+            onCambio={alCambiarMarca}
             // Publicar o retirar es un acto terminado: el menú se cierra (antes se quedaba abierto, con el botón
             // marcado).
             onPublicar={() => { soltar(); publicarMarkup(marcaElegida); }}
@@ -1099,7 +1240,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
             onCerrar={soltar} />
         );
       })()}
-      {marcaElegida && marcaElegida.kind === 'foto' && (
+      {marcaElegida && marcaElegida.kind === 'foto' && !marcaElegida._unsaved && (
         <PanelDeMarca key={marcaElegida.id} API={API} obra={projectPrefix} marca={marcaElegida}
           esAutor={!!userName && marcaElegida.created_by === userName}
           editable={editable(marcaElegida)} colores={COLORS}
@@ -1121,14 +1262,15 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
         const s = toScr(textDraft.p);
         return (
           <input
-            autoFocus
+            ref={casilla} autoFocus
             placeholder="Texto…"
             style={{ position: 'absolute', left: `${(s[0] / vpInfo.w) * 100}%`, top: `calc(${(s[1] / vpInfo.h) * 100}% - 14px)`, width: 180, padding: '4px 8px', fontSize: 14, border: `2px solid ${color}`, borderRadius: 4, outline: 'none', background: '#fff' }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') { const v = e.target.value.trim(); if (v) saveMarkup('text', { p: textDraft.p }, v); setTextDraft(null); }
-              if (e.key === 'Escape') setTextDraft(null);
+              if (e.key === 'Enter') cerrarTexto(true);
+              if (e.key === 'Escape') cerrarTexto(false);
             }}
-            onBlur={() => setTextDraft(null)}
+            // Cambiar de ventana (a copiar un dato) también le quita el foco: ahí se sigue escribiendo.
+            onBlur={(e) => { if (document.activeElement !== e.target) cerrarTexto(true); }}
           />
         );
       })()}
@@ -1150,7 +1292,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
       )}
 
       {/* LA ESCALA, AL MEDIR: la de cada dibujo si el plano la trae; si no, la fijada a mano. */}
-      {midiendo && !calibAsk && enMarco(
+      {midiendo && !calibAsk && ranura && createPortal(
         <BarraDeEscala {...AISLADO} modo={leyendoEscala ? 'leyendo' : conPlano ? 'plano' : faltaEscala ? 'falta' : 'mano'}
           ventanas={ventanas} activa={ventanaActiva} aviso={avisoEscala === 'cruza' && !draft ? null : avisoEscala} conPlano={planoConEscala} puedeCancelar={recalibrar && !!cal}
           aMano={cal ? escalaLegible(cal.units_per_pdf, cal.display_unit) : ''}
@@ -1160,6 +1302,7 @@ export default function PdfToolsOverlay({ vpInfo, page, nodeId, projectPrefix, t
           onDelPlano={() => { setDraft(null); setRecalibrar(false); setAMano(prev => { const n = new Set(prev); n.delete(estaHoja); return n; }); }}
           onCambiar={() => { setDraft(null); setRecalibrar(true); }}
           onCancelar={() => { setDraft(null); setRecalibrar(false); }} />,
+        ranura,
       )}
 
       {/* Barra de estado: totales de la página */}

@@ -224,6 +224,23 @@ export function cajetinDelDocumento({ vv = null, file = {}, historial = [], modo
 }
 
 /**
+ * EL PIE DE LA COPIA que se imprime o se descarga con marcas (docs/archivos/38): lo mismo que dice el cajetín, en una línea.
+ * `aviso` va delante y en negrita: solo si la versión ya no es la vigente. Los «—» del cajetín no se imprimen.
+ */
+export function pieDeLaCopia(c, { quien = '', cuando = new Date() } = {}) {
+  const hay = (t) => (t && t !== '—' ? t : '');
+  const dos = (v) => String(v).padStart(2, '0');
+  const hora = `${fechaCorta(cuando)} ${dos(cuando.getHours())}:${dos(cuando.getMinutes())}`;
+  const sustituida = c.vigencia.tono === 'aviso' && /^Sustituida/.test(c.vigencia.valor);
+  const huella = /^huella .* registrada$/.test(c.vigencia.detalle) ? c.vigencia.detalle.replace(' registrada', '') : '';
+  return {
+    aviso: sustituida ? `${c.vigencia.valor.toUpperCase()}: NO USAR` : '',
+    texto: [c.documento.valor, c.version.valor, hay(c.estado.valor), hay(c.idoneidad.codigo), hay(c.version.detalle), huella,
+      `copia de ALEPHIA${quien ? ` sacada por ${quien}` : ''} el ${hora}`].filter(Boolean).join(' · '),
+  };
+}
+
+/**
  * El ÍNDICE del documento a partir de los marcadores del PDF (pdf.js `getOutline`). `paginaDe(dest)`
  * resuelve el destino a un número de página (1…n) o null. Devuelve [{ titulo, nivel, pagina }].
  */

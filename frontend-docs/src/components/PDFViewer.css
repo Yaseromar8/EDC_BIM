@@ -198,6 +198,8 @@
   -webkit-user-select: none;
   user-select: none;
 }
+/* La hoja entera a la vista: las barras no se ven (siguen ahí, para no cambiar el ancho). */
+.pdf-canvas-container.cabe-entera { scrollbar-color: transparent transparent; }
 .pdf-canvas-container :is(input, textarea, [contenteditable="true"]) {
   -webkit-user-select: text;
   user-select: text;
@@ -408,6 +410,28 @@
 }
 
 .pdf-dock__group { display: flex; align-items: center; gap: 1px; }
+
+/* Qué sale al imprimir o descargar. */
+.pdf-salida { position: relative; display: inline-flex; }
+.pdf-salida__menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 60; width: 264px; padding: 4px; background: #fff;
+  border: 1px solid #e8e6dc; border-radius: 8px; box-shadow: 0 8px 24px rgb(20 20 19 / .12); }
+.pdf-salida__menu button { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px; background: none; color: #141413;
+  font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.pdf-salida__menu button:hover, .pdf-salida__menu button:focus-visible { background: #f5f4ed; }
+.pdf-salida__menu b { display: block; font-weight: 600; }
+.pdf-salida__menu small { color: #72706b; font-size: 12px; }
+
+/* LA FILA DE ABAJO (29-dic-2026): el mando centrado y un hueco a su derecha para el aviso de la escala, que antes iba arriba
+   y tapaba el plano. Si no cabe a su lado, el aviso sube una fila. */
+.pdf-bajo { position: absolute; left: 0; right: 0; bottom: 18px; z-index: 8; container-type: inline-size; pointer-events: none; }
+.pdf-bajo__fila { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; }
+.pdf-bajo .pdf-dock { position: static; transform: none; grid-area: 2 / 2; pointer-events: auto; }
+.pdf-bajo__aviso { grid-area: 2 / 3; display: flex; padding: 0 20px 0 10px; }
+.pdf-bajo__aviso > * { pointer-events: auto; }
+@container (max-width: 1240px) {
+  .pdf-bajo__aviso { grid-area: 1 / 1 / 2 / 4; justify-content: center; padding: 0 12px; }
+  .pdf-bajo__aviso:not(:empty) { margin-bottom: 8px; }
+}
 
 /* La pastilla se ALARGA con una costura entre grupos, como el mando de ACC. */
 .pdf-dock__group + .pdf-dock__group {

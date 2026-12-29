@@ -144,7 +144,7 @@ function Banco() {
       vistaDeApertura={apertura} capturarVistaRef={capturaRef}
       // `?cajetin` monta el lector como en Docs (con cajetín), para ver el estuche compacto (29-oct-2026).
       cajetin={new URLSearchParams(window.location.search).has('cajetin') ? () => null : null}
-      projectPrefix="banco"
+      projectPrefix="banco" pieDeCopia={window.__pie ? () => window.__pie : null}
       onClose={() => {}}
       versionLabel="V1"
       // Paso B: el mosaico llega por el MISMO camino que en produccion (la ruta
@@ -274,7 +274,7 @@ window.fetch = (entrada, opciones) => {
   const dir = typeof entrada === 'string' ? entrada : (entrada && entrada.url) || '';
   if (dir.includes('/api/docs/mosaico')) return rutaDelMosaico(opciones);
   if (dir.includes('/api/pdf/markups')) {
-    return Promise.resolve(new Response(JSON.stringify({ success: true, markups: window.__marcas || MARCAS_DEL_BANCO }),
+    return Promise.resolve(new Response(JSON.stringify({ success: true, markups: window.__marcas || MARCAS_DEL_BANCO, observaciones_del_plano: window.__pines || [] }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }));
   }
   if (dir.includes('/api/pdf/calibration')) {

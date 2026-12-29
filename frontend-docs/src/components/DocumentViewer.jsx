@@ -5,6 +5,7 @@ import SelloEscritorio from './SelloEscritorio';
 import AccLinkPicker from './AccLinkPicker';
 import DecisionEnLector from './DecisionEnLector';
 const LectorDeTabla = lazy(() => import('./LectorDeTabla'));
+import { nombreDePersona } from '../hooks/useNombreDePersona';
 import CajetinDelDocumento, { SelloSustituida, AccionesDelCajetin } from './CajetinDelDocumento';
 import { PEDIR_COMPARAR_NUBE } from './AsignacionDeNube';
 import { CapaDeSustento, CapaDeSustentoEnCad, PanelDeSustento } from './SustentoDelPlano';
@@ -13,7 +14,7 @@ import { vincularDeLaDireccion, sinCircuito, conCircuito, numeroDe, cantidadLegi
 import { confirmAction } from '../utils/confirm';
 import { conArchivos, leerEnlaceDeArchivos } from '../utils/enlacesDeArchivos';
 const PdfCompareView = lazy(() => import('./PdfCompareView'));
-import { chipDeVersion, verdadDelPlano, modoDelDocumento } from '../utils/lectorDePlanos';
+import { chipDeVersion, verdadDelPlano, modoDelDocumento, cajetinDelDocumento, pieDeLaCopia } from '../utils/lectorDePlanos';
 import { estadoDe } from '../utils/estadosECD';
 import { apiFetch, apiJson } from '../utils/apiFetch';
 import { accPreviewEnabled, accPreviewKey, readAccPreview } from '../utils/accPreviewLocal';
@@ -950,6 +951,11 @@ export default function DocumentViewer({
                 onClick: () => { setSustentoAbierto(a => !a); setDibujandoZona(false); setZonaBorrador(null); },
               }] : []}
               nombreDelJuego={nombreDelJuego} onNuevaVersion={isShared ? null : onNuevaVersion}
+              pieDeCopia={isShared ? null : (quien) => {
+                const persona = nombreDePersona(projectPrefix, vv?.updated_by);
+                return pieDeLaCopia(cajetinDelDocumento({ vv: persona ? { ...vv, updated_by: persona } : vv, file, historial: versionHistory,
+                                                          etiquetaDeEstado: c => estadoDe(c)?.etiqueta || '' }), { quien });
+              }}
               sobreLaHoja={({ pagina }) => (
                 <>
                   {sello && <SelloSustituida sello={sello} enLaHoja />}

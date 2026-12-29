@@ -5,7 +5,7 @@ import { textoDeEscala, rotuloDeVentana, escalasDistintas } from '../utils/escal
 
 const AZUL = '#507294';
 const S = {
-  barra: { position: 'absolute', top: 12, left: '50%', transform: 'translateX(-50%)', width: 'max-content', maxWidth: 'min(620px, 70%)', zIndex: 40,
+  barra: { maxWidth: 620, minWidth: 0,
     display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', border: '1px solid #cfcabb', borderRadius: 4, fontSize: 13 },
   boton: { padding: '2px 8px', border: '1px solid #cfcabb', borderRadius: 3, background: '#fff', color: '#141413', fontSize: 13, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 },
   lista: { width: 'auto', appearance: 'auto', padding: '2px 4px', border: '1px solid #cfcabb', borderRadius: 3, background: '#fff', color: '#141413', fontSize: 13 },

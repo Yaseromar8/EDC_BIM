@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch } from '../utils/apiFetch';
 import { cajetinDelDocumento } from '../utils/lectorDePlanos';
+import { useNombreDePersona } from '../hooks/useNombreDePersona';
 import { estadoDe } from '../utils/estadosECD';
 import { CitadoEn } from './MarcaConEnlace';
 import './CajetinDelDocumento.css';
@@ -48,7 +49,8 @@ function Casilla({ c, clase = '', children, titulo }) {
 export default function CajetinDelDocumento({ API, obra, vv, file, historial, modo, onVersiones, onIrVigente, onIrAnterior,
                                               onIrVersion = null }) {
   const fraseDeIdoneidad = useFraseDeIdoneidad(API, obra, file?.codigo_idoneidad);
-  const c = cajetinDelDocumento({ vv, file: file || {}, historial, modo, fraseDeIdoneidad,
+  const nombre = useNombreDePersona(API, obra, vv?.updated_by);
+  const c = cajetinDelDocumento({ vv: nombre ? { ...vv, updated_by: nombre } : vv, file: file || {}, historial, modo, fraseDeIdoneidad,
                                   etiquetaDeEstado: x => estadoDe(x)?.etiqueta || '' });
   const { documento, version, estado, idoneidad, vigencia, alternar } = c;
   const conConmutador = alternar && onIrVigente && onIrAnterior;
@@ -61,7 +63,7 @@ export default function CajetinDelDocumento({ API, obra, vv, file, historial, mo
 
       {onVersiones ? (
         <button type="button" className={`cajetin__cas cajetin__cas--ver${version.aviso ? ' es-aviso' : ''}`}
-          onClick={onVersiones} title="Versiones">
+          onClick={onVersiones} title={nombre ? `Versiones · la subió ${nombre} (${vv.updated_by})` : 'Versiones'}>
           <span className="cajetin__rot">{version.rotulo}</span>
           <b className="cajetin__val">{version.valor} <span aria-hidden="true" className="cajetin__flecha">▾</span></b>
           <small className="cajetin__det">{version.detalle}</small>

@@ -6,8 +6,10 @@
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } from 'react';
 import { pdfjsLib, abrirPdf } from '../utils/pdfjs';
 import { pedirUrlFirmada } from '../utils/urlFirmada';
+import toast from 'react-hot-toast';
 import PdfToolsOverlay, { COLORS } from './PdfToolsOverlay';
 import SelloEscritorio from './SelloEscritorio';
+import SalidaDelPlano from './SalidaDelPlano';
 import { API } from '../utils/helpers';
 import { apiFetch } from '../utils/apiFetch';
 import { tiraEstaAbierta, recordarTira } from '../utils/tiraDocumentos';
@@ -514,7 +516,9 @@ export default function PDFViewer({ url, preparando = false,
   // recibe la función que devuelve la vista que se mira (hoja, zoom y centro), para fijarla.
   vistaDeApertura = null, capturarVistaRef = null,
   // Subir la versión entera desde el aviso de «incompleto». null = quien mira no puede.
-  onNuevaVersion = null }) {
+  onNuevaVersion = null,
+  // El pie de la copia con marcas (docs/archivos/38): `(quien) => ({ aviso, texto })`. null = solo se saca el original.
+  pieDeCopia = null }) {
   const viewerRef = useRef(null); // Para Fullscreen
   const canvasRef = useRef(null);
   const wrapRef = useRef(null); // Envuelve canvas + overlay de herramientas
@@ -1018,7 +1022,8 @@ export default function PDFViewer({ url, preparando = false,
   // hoja para la leyenda. Antes cada pieza los buscaba en el documento.
   const [cuerpo, setCuerpo] = useState(null);
   const [marco, setMarco] = useState(null);
-  const sitios = useMemo(() => ({ cuerpo, marco }), [cuerpo, marco]);
+  const [ranura, setRanura] = useState(null);        // junto al mando de abajo, para lo que no debe tapar la hoja
+  const sitios = useMemo(() => ({ cuerpo, marco, ranura }), [cuerpo, marco, ranura]);
   // EL COLOR DE LA PRÓXIMA MARCA, AL AZAR DE LA PALETA (5-nov-2026, el dueño: «aleatorio para no perder el tiempo
   // eligiendo»): uno al abrir y otro tras cada marca guardada. Se puede elegir igual en la paleta del estuche.
   const [markupColor, setMarkupColor] = useState(() => colorAlAzar(null));
@@ -1125,6 +1130,17 @@ export default function PDFViewer({ url, preparando = false,
     pdf: pdfDocRef.current, docNonce, numPages, currentPage, setCurrentPage, rotacion: rotation,
     contRef: containerRef, escalaRef: escalaVisualRef, motorRef: zoomVivoRef, retener: retenerRef,
   });
+  // LAS BARRAS DE DESPLAZAMIENTO, SOLO SI HAY MÁS HOJA QUE VENTANA (29-dic-2026). La holgura para arrastrar las dejaba puestas
+  // con el plano entero a la vista. Se vuelven transparentes, no se quitan: quitarlas ensancha la vista y reencuadraría.
+  useEffect(() => {
+    const cont = containerRef.current, hoja = wrapRef.current;
+    if (!cont || !hoja || seguida.activa) return undefined;
+    const ver = new ResizeObserver(() => {
+      cont.classList.toggle('cabe-entera', hoja.offsetWidth > 0 && hoja.offsetWidth <= cont.clientWidth + 1 && hoja.offsetHeight <= cont.clientHeight + 1);
+    });
+    ver.observe(cont); ver.observe(hoja);
+    return () => { ver.disconnect(); cont.classList.remove('cabe-entera'); };
+  }, [marco, seguida.activa]);
   const seguidaRef = useRef(seguida);
   useLayoutEffect(() => { seguidaRef.current = seguida; });
   const alternarSeguida = () => {
@@ -2374,6 +2390,8 @@ export default function PDFViewer({ url, preparando = false,
   // Google: imprimir (un iframe de otro origen no deja llamar a print) y
   // descargar con el nombre real (una URL firmada descarga con el nombre
   // del objeto del almacen, o peor, la abre en el visor del navegador).
+  const [descargando, setDescargando] = useState(false);
+  const enCurso = async (hacer) => { setDescargando(true); try { return await hacer(); } finally { setDescargando(false); } };
   const bytesDelDocumento = async () => {
     const pdf = pdfDocRef.current;
     if (!pdf) return null;
@@ -2385,10 +2403,29 @@ export default function PDFViewer({ url, preparando = false,
     }
   };
 
+  // LA COPIA CON MARCAS (docs/archivos/38). Si no se puede hacer se dice y no sale nada: una hoja sin marcas pasaría por buena.
+  const copia = async () => {
+    const pdf = pdfDocRef.current;
+    if (!pdf) { toast.error('Espera a que el documento termine de abrir.'); return null; }
+    const aviso = toast.loading('Preparando la copia…');
+    try {
+      const { copiaConMarcas } = await import('../utils/copiaDelPlano');
+      const bytes = await copiaConMarcas({ pdf, datos: datosDeMarcas, pie: pieDeCopia(userName), quien: userName, versionDeLasMarcas, versionVigente,
+        alAvanzar: (h, t) => toast.loading(`Preparando la copia… hoja ${h} de ${t}`, { id: aviso }) });
+      toast.dismiss(aviso);
+      return new Blob([bytes], { type: 'application/pdf' });
+    } catch (e) {
+      console.error('La copia con marcas falló', e);
+      toast.error('No se pudo hacer la copia con las marcas. El original sí puedes sacarlo.', { id: aviso });
+      return null;
+    }
+  };
+
   // Imprimir: iframe oculto con el blob PROPIO. Se llama a print() en el
   // onload -- hacerlo antes imprimia una hoja en blanco.
-  const printDocument = async () => {
-    const blob = await bytesDelDocumento();
+  const printDocument = async (conMarcas = false) => {
+    const blob = conMarcas ? await enCurso(copia) : await bytesDelDocumento();
+    if (conMarcas && !blob) return;
     if (!blob) { window.open(url, '_blank', 'noopener'); return; }
     const objectUrl = URL.createObjectURL(blob);
     const iframe = document.createElement('iframe');
@@ -2407,16 +2444,17 @@ export default function PDFViewer({ url, preparando = false,
   };
 
   // Descargar: el fichero cae con SU nombre, sin pestana intermedia.
-  const [descargando, setDescargando] = useState(false);
-  const downloadDocument = async () => {
+  const downloadDocument = async (conMarcas = false) => {
     setDescargando(true);
     try {
-      const blob = await bytesDelDocumento();
+      const blob = conMarcas ? await copia() : await bytesDelDocumento();
+      if (conMarcas && !blob) return;
       if (!blob) { window.open(url, '_blank', 'noopener'); return; }
       const objectUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = objectUrl;
-      a.download = fileName || 'documento.pdf';
+      const nombre = fileName || 'documento.pdf';
+      a.download = conMarcas ? `${nombre.replace(/\.pdf$/i, '')}${versionDeLasMarcas?.version_number ? ` V${versionDeLasMarcas.version_number}` : ''} con marcas.pdf` : nombre;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -2758,9 +2796,16 @@ export default function PDFViewer({ url, preparando = false,
               <SelloEscritorio app={appEscritorio} tamano={21} />
             </button>
           )}
-          <button className="pdf-ico" onClick={printDocument} title="Imprimir"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9V3h12v6"/><rect x="4" y="9" width="16" height="7" rx="1.5"/><path d="M7 16h10v5H7z"/></svg></button>
-          <button className="pdf-ico" onClick={downloadDocument} disabled={descargando}
-            title={`Descargar ${fileName}`}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 4v11M8 12l4 4 4-4"/><path d="M4 19h16"/></svg></button>
+          <SalidaDelPlano titulo="Imprimir" ocupado={descargando} icono={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9V3h12v6"/><rect x="4" y="9" width="16" height="7" rx="1.5"/><path d="M7 16h10v5H7z"/></svg>}
+            opciones={pieDeCopia ? [
+              { nombre: 'Con marcas y pie', detalle: 'Lo que ves, con versión, estado y fecha', hacer: () => printDocument(true) },
+              { nombre: 'Original', detalle: 'El PDF tal cual', hacer: () => printDocument() },
+            ] : null} alPulsar={() => printDocument()} />
+          <SalidaDelPlano titulo={`Descargar ${fileName}`} ocupado={descargando} icono={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 4v11M8 12l4 4 4-4"/><path d="M4 19h16"/></svg>}
+            opciones={pieDeCopia ? [
+              { nombre: 'Original', detalle: 'El PDF tal cual, con su huella', hacer: () => downloadDocument() },
+              { nombre: 'Con marcas y pie', detalle: 'Lo que ves, con versión, estado y fecha', hacer: () => downloadDocument(true) },
+            ] : null} alPulsar={() => downloadDocument()} />
           <span className="pdf-sep" />
           <button className="pdf-ico" onClick={toggleFullscreen}
             title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}>
@@ -3077,6 +3122,9 @@ export default function PDFViewer({ url, preparando = false,
                 porcentaje={loading && progress > 0 && progress < 100 ? progress : null} />
           </div>
           {/* El zoom FLOTA sobre la hoja: no le roba una barra al alto útil. */}
+          {/* Una fila abajo: el mando en el centro y, a su derecha, el aviso de la escala al medir (`ranura`). */}
+          <div className="pdf-bajo"><div className="pdf-bajo__fila">
+          <div ref={setRanura} className="pdf-bajo__aviso" />
           <div className="pdf-dock">
             {/* SIN CONTROLES DE ZOOM. El dueno los retiro enteros -- lupas,
                 porcentaje y menu de saltos fijos: el zoom se hace con la rueda
@@ -3138,6 +3186,7 @@ export default function PDFViewer({ url, preparando = false,
             </button>
             </div>
           </div>
+          </div></div>
 
           </div>{/* fin de la zona del lienzo */}
 

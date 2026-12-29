@@ -1,0 +1,17 @@
+/* Ámbar, no rojo: la marca no se ha perdido (paleta D-24). */
+.sin-guardar {
+  display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 620px; padding: 6px 10px; border-radius: 4px;
+  border: 1px solid var(--a-status-warning-border); background: var(--a-status-warning-surface); color: var(--a-status-warning);
+  font: 13px/1.35 var(--a-font-sans);
+}
+.sin-guardar button, .sin-guardar__menu button {
+  flex-shrink: 0; height: 26px; padding: 0 10px; border: 1px solid #cfcabb; border-radius: 4px; background: #fff; color: #141413;
+  font: 13px var(--a-font-sans); cursor: pointer;
+}
+.sin-guardar button:hover, .sin-guardar__menu button:hover { background: #f1f0e8; }
+.sin-guardar button:focus-visible, .sin-guardar__menu button:focus-visible { outline: 2px solid #141413; outline-offset: 1px; }
+.sin-guardar__menu button { height: 30px; border-color: transparent; }
+
+/* El aviso al suprimir una marca, con su vuelta atrás. */
+.marca-suprimida { display: inline-flex; align-items: center; gap: 12px; }
+.marca-suprimida button { padding: 0; border: none; background: none; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
