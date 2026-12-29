@@ -239,12 +239,16 @@ class _Almacen:
     def bucket(self, _nombre):
         return self
 
-    def list_blobs(self, prefix=None, max_results=None, **_):
+    def list_blobs(self, prefix=None, max_results=None, delimiter=None, **_):
         with self._candado:
             self.listados.append((prefix, max_results))
         if prefix in self.fallar:
             raise RuntimeError('almacen caido')
         nombres = sorted(n for n in self.objetos if n.startswith(prefix or ''))
+        if delimiter:
+            # Como Google: lo que lleva el separador DESPUES del prefijo no se
+            # devuelve como objeto (se agrupa en una «carpeta»).
+            nombres = [n for n in nombres if delimiter not in n[len(prefix or ''):]]
         if max_results is not None:
             nombres = nombres[:max_results]
         return iter([_Blob(n, self.objetos[n]) for n in nombres])
@@ -289,6 +293,29 @@ def test_la_silueta_de_un_plano_no_lista_la_obra(miniaturas):
                  'pendientes': []}
     assert almacen.listados == [(A, doc._OBJETOS_POR_DOCUMENTO)], 'un listado, con el documento como prefijo'
     assert encoladas == []
+
+
+def test_el_mosaico_de_la_lamina_no_esconde_su_miniatura(miniaturas):
+    """29-dic-2026, el propietario: «¿y las miniaturas? no cargan».
+
+    Una lamina preparada tiene ~148 objetos en `<urn>__mosaico/`, y por orden de
+    nombre van ANTES que `<urn>__thumb420.jpg`: con el tope de 20, el listado se
+    acababa en las teselas, la miniatura no aparecia nunca y se encolaba en cada
+    visita para volver a hacerla.
+    """
+    pedir, almacen, _acceso, encoladas, _selladas = miniaturas
+    almacen.objetos[A + '__mosaico/mosaico.json'] = SELLO
+    for x in range(12):
+        for y in range(9):
+            almacen.objetos['%s__mosaico/z2/%d_%d.webp' % (A, x, y)] = SELLO
+    almacen.objetos[A + '__thumb1500.jpg'] = SELLO
+
+    codigo, d = pedir([A])
+
+    assert codigo == 200
+    assert set(d['urls']) == {A} and d['pendientes'] == [], 'la miniatura existe: no puede faltar'
+    assert encoladas == [], 'y no se vuelve a hacer'
+    assert len(almacen.listados) == 1, 'sigue siendo una sola consulta por documento'
 
 
 def test_varias_se_miran_cada_una_y_solo_esas(miniaturas):

@@ -3113,7 +3113,10 @@ def urls_de_miniaturas():
 
     def _lo_del_documento(urn):
         try:
-            return list(bucket.list_blobs(prefix=urn, max_results=_OBJETOS_POR_DOCUMENTO))
+            # `delimiter`: SIN las teselas de `<urn>__mosaico/`. Son ~148 y van
+            # antes que `__thumb` por orden de nombre: agotaban el tope y toda
+            # lamina con mosaico se quedaba sin miniatura (29-dic-2026).
+            return list(bucket.list_blobs(prefix=urn, delimiter='/', max_results=_OBJETOS_POR_DOCUMENTO))
         except Exception as e:
             print('[miniaturas] no se pudo mirar el almacen: %s' % str(e)[:120])
             return []
