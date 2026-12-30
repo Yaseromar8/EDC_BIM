@@ -3025,6 +3025,11 @@ def share_document():
 _COLA_MINIATURAS = _ThreadPoolExecutor(max_workers=1,
                                        thread_name_prefix='miniaturas')
 _MINIATURAS_ENCOLADAS = set()
+# El PDF cuya miniatura no salio (roto, de mas de 120 MB o que no cabe en el tope
+# de memoria) no se vuelve a bajar y dibujar cada vez que alguien entra en su
+# carpeta: se reintenta pasada una hora (29-dic-2026, docs/archivos/44).
+_MINIATURA_NO_SALIO = {}
+_REINTENTO_MINIATURA_S = 3600
 _CANDADO_MINIATURAS = _threading.Lock()
 
 
@@ -3054,12 +3059,17 @@ def _encolar_miniaturas(urns):
         with _CANDADO_MINIATURAS:
             if urn in _MINIATURAS_ENCOLADAS:
                 continue
+            if time.time() - _MINIATURA_NO_SALIO.get(urn, 0) < _REINTENTO_MINIATURA_S:
+                continue
             _MINIATURAS_ENCOLADAS.add(urn)
         nuevas += 1
 
         def trabajo(u=urn):
             try:
-                get_or_create_thumbnail(u, 420)
+                if get_or_create_thumbnail(u, 420)[0]:
+                    _MINIATURA_NO_SALIO.pop(u, None)
+                else:
+                    _MINIATURA_NO_SALIO[u] = time.time()
             finally:
                 with _CANDADO_MINIATURAS:
                     _MINIATURAS_ENCOLADAS.discard(u)

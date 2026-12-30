@@ -330,64 +330,22 @@ def _rasterizar_pdf_de_fichero(ruta, max_px):
 
 
 def _rasterizar_pdf_de_fichero_sin_turno(ruta, max_px):
-    """La primera pagina de un PDF EN DISCO, como imagen PIL.
+    """La primera pagina de un PDF EN DISCO, como imagen PIL, o None.
 
-    Se le pasa una RUTA y no los bytes A PROPOSITO: asi el fichero no vive
-    en memoria dos veces (una en nuestra variable y otra dentro del motor).
-    Con varias miniaturas a la vez esa diferencia es la que separa un
-    servicio en pie de uno que Render reinicia por exceso de memoria -- paso
-    el 28-ago-2026 y esta es la correccion.
-
-    DOS MOTORES a proposito, los dos ya en requirements: PyMuPDF cambio de
-    nombre entre versiones (`fitz` -> `pymupdf`) y en produccion no siempre
-    corre la que uno cree; si ninguno de los dos nombres importa, entra
-    pypdfium2. `ULTIMO_ERROR_RASTER` guarda el motivo para poder ENSENARLO.
+    Se le pasa una RUTA y no los bytes A PROPOSITO: asi el fichero no vive en
+    memoria dos veces (28-ago-2026). Y desde el 29-dic-2026 se dibuja EN OTRO
+    PROCESO con tope de memoria: un solo plano gastaba 2,6 GB en su miniatura y
+    se llevaba el servidor (dibujo_aparte.py). `ULTIMO_ERROR_RASTER` guarda el
+    motivo para poder ENSENARLO.
     """
     global ULTIMO_ERROR_RASTER
-    from io import BytesIO
-    from PIL import Image
-    fallos = []
-
-    for nombre in ('pymupdf', 'fitz'):
-        try:
-            motor = __import__(nombre)
-            doc = motor.open(ruta)
-            try:
-                if doc.page_count < 1:
-                    fallos.append('%s: el PDF no tiene paginas' % nombre)
-                    break
-                pagina = doc.load_page(0)
-                caja = pagina.rect
-                escala = max_px / max(caja.width, caja.height, 1)
-                pix = pagina.get_pixmap(matrix=motor.Matrix(escala, escala),
-                                        alpha=False)
-                imagen = Image.open(BytesIO(pix.tobytes('png'))).convert('RGB')
-                pix = None          # el mapa de pixeles, fuera cuanto antes
-                ULTIMO_ERROR_RASTER = None
-                return imagen
-            finally:
-                doc.close()
-        except Exception as e:
-            fallos.append('%s: %s' % (nombre, str(e)[:120]))
-
+    import dibujo_aparte
     try:
-        import pypdfium2 as pdfium
-        doc = pdfium.PdfDocument(ruta)
-        try:
-            if len(doc) < 1:
-                fallos.append('pypdfium2: el PDF no tiene paginas')
-            else:
-                pagina = doc[0]
-                escala = max_px / max(pagina.get_width(), pagina.get_height(), 1)
-                imagen = pagina.render(scale=escala).to_pil().convert('RGB')
-                ULTIMO_ERROR_RASTER = None
-                return imagen
-        finally:
-            doc.close()
+        imagen = dibujo_aparte.miniatura(ruta, max_px)
+        ULTIMO_ERROR_RASTER = None
+        return imagen
     except Exception as e:
-        fallos.append('pypdfium2: %s' % str(e)[:120])
-
-    ULTIMO_ERROR_RASTER = ' | '.join(fallos) or 'sin motor de PDF disponible'
+        ULTIMO_ERROR_RASTER = str(e)[:300] or type(e).__name__
     print('[thumb] no se pudo rasterizar: %s' % ULTIMO_ERROR_RASTER)
     return None
 

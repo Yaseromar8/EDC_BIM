@@ -76,14 +76,14 @@ def _preparar_de_mentira(ruta, escribir, **k):
 
 
 def test_el_manifiesto_se_sube_el_ultimo(cubo, monkeypatch):
-    monkeypatch.setattr(mosaicos, 'preparar', _preparar_de_mentira)
+    monkeypatch.setattr(alm.dibujo_aparte, 'mosaico', _preparar_de_mentira)
     assert alm.preparar(BLOB) is True
     assert cubo.subidas[-1] == alm.nombre_manifiesto(BLOB)
     assert sorted(cubo.subidas[:-1]) == sorted(alm.nombre_tesela(BLOB, 0, x, y) for (x, y) in [(0, 0), (1, 0), (0, 1)])
 
 
 def test_si_una_tesela_no_sube_no_hay_manifiesto(cubo, monkeypatch):
-    monkeypatch.setattr(mosaicos, 'preparar', _preparar_de_mentira)
+    monkeypatch.setattr(alm.dibujo_aparte, 'mosaico', _preparar_de_mentira)
     cubo.rotas.add(alm.nombre_tesela(BLOB, 0, 1, 0))
     assert alm.preparar(BLOB) is False
     assert alm.nombre_manifiesto(BLOB) not in cubo.objetos, \
@@ -96,7 +96,7 @@ def test_si_una_tesela_no_sube_no_hay_manifiesto(cubo, monkeypatch):
 
 def test_lo_que_ya_esta_preparado_no_se_repite(cubo, monkeypatch):
     llamadas = []
-    monkeypatch.setattr(mosaicos, 'preparar', lambda *a, **k: llamadas.append(1) or _preparar_de_mentira(*a, **k))
+    monkeypatch.setattr(alm.dibujo_aparte, 'mosaico', lambda *a, **k: llamadas.append(1) or _preparar_de_mentira(*a, **k))
     assert alm.preparar(BLOB) is True
     assert alm.preparar(BLOB) is True
     assert len(llamadas) == 1

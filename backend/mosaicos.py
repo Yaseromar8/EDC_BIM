@@ -77,6 +77,93 @@ def _motor():
     raise RuntimeError('sin PyMuPDF')
 
 
+# LA HOJA CON UN ESCANEO GIGANTE (29-dic-2026, docs/archivos/44). MuPDF abre cada
+# imagen entera antes de reducirla: el plano TP-000807, 12,3 MB en disco, lleva un
+# escaneo de 18.876 x 35.826 puntos y su miniatura de 420 px gastaba 2.645 MB.
+# PDFium lo lee por lineas: 204 MB, 2,2 s y el mismo dibujo. Y los de 70 megapixeles,
+# que son corrientes, pasan de 50 s a 4 s de mosaico. Solo se usa en esas hojas; las demas siguen con MuPDF, que es con lo que se midio todo lo de abajo.
+# (Se probo pintar por franjas con MuPDF: cortaba filas de texto en las uniones.)
+ESCANEO_GIGANTE_PX = 60 * 1000 * 1000
+ZONA_COMO_MUCHO_PX = 40 * 1000 * 1000
+
+
+class _Trozo:
+    def __init__(self, imagen):
+        self.width, self.height = imagen.size
+        self.samples = imagen.tobytes()
+
+
+class HojaConEscaneo:
+    """La pagina 1 dibujada con PDFium, con lo que `una_tesela` pide a una pagina:
+    `rect` y `get_pixmap(matrix, clip, alpha)`.
+
+    Abrir el escaneo cuesta segundos sea cual sea el trozo pedido, asi que se
+    dibuja una zona grande de una vez y las teselas se recortan de ella.
+    """
+
+    def __init__(self, ruta_pdf, rect):
+        import pypdfium2
+        self._doc = pypdfium2.PdfDocument(ruta_pdf)
+        self._pagina = self._doc[0]
+        self.rect = rect
+        self._zona = None               # (escala, x0, y0, imagen)
+
+    def _dibujar(self, escala, x0, y0, x1, y1):
+        # La hoja ENTERA mide lo mismo que en `plan` (redondeada). El atajo de
+        # pypdfium2 (`render(scale, crop)`) la redondea hacia arriba y la estiraba
+        # hasta un pixel abajo: las teselas no casaban con las de otro nivel.
+        import pypdfium2
+        import pypdfium2.raw as c
+        ancho, alto = round(self.rect.width * escala), round(self.rect.height * escala)
+        x1, y1 = min(x1, ancho), min(y1, alto)
+        lienzo = pypdfium2.PdfBitmap.new_native(x1 - x0, y1 - y0, c.FPDFBitmap_BGR)
+        c.FPDFBitmap_FillRect(lienzo, 0, 0, x1 - x0, y1 - y0, 0xFFFFFFFF)
+        c.FPDF_RenderPageBitmap(lienzo, self._pagina, -x0, -y0, ancho, alto, 0, c.FPDF_ANNOT)
+        return lienzo.to_pil().convert('RGB')
+
+    def reservar(self, escala, x0, y0, x1, y1):
+        """Dibuja ya esa zona (en pixeles) si cabe; lo que caiga dentro sale de ella."""
+        if (x1 - x0) * (y1 - y0) <= ZONA_COMO_MUCHO_PX:
+            self._zona = None           # la anterior, fuera antes de pedir otra
+            self._zona = (escala, x0, y0, self._dibujar(escala, x0, y0, x1, y1))
+
+    def get_pixmap(self, matrix, clip, alpha=False):
+        escala = matrix.a
+        x0, y0 = round((clip.x0 - self.rect.x0) * escala), round((clip.y0 - self.rect.y0) * escala)
+        x1, y1 = round((clip.x1 - self.rect.x0) * escala), round((clip.y1 - self.rect.y0) * escala)
+        if self._zona is None or self._zona[0] != escala:
+            self.reservar(escala, 0, 0, round(self.rect.width * escala), round(self.rect.height * escala))
+        if self._zona is not None and self._zona[0] == escala:
+            _e, zx, zy, imagen = self._zona
+            if x0 >= zx and y0 >= zy and x1 <= zx + imagen.width and y1 <= zy + imagen.height:
+                return _Trozo(imagen.crop((x0 - zx, y0 - zy, x1 - zx, y1 - zy)))
+        return _Trozo(self._dibujar(escala, x0, y0, x1, y1))
+
+
+def _megapixeles(pagina):
+    """(la imagen mayor, la suma de todas), en pixeles. Mirarlo no las abre."""
+    try:
+        tam = [i[2] * i[3] for i in pagina.get_images(full=True)]
+    except Exception:
+        return 0, 0
+    return max(tam, default=0), sum(tam)
+
+
+def lleva_escaneo_gigante(pagina):
+    """¿La hoja es, sobre todo, UN escaneo enorme? Solo ahi gana PDFium.
+
+    Con muchas imagenes (el ST-004133 lleva 73, 1.948 megapixeles entre todas)
+    PDFium las guarda todas a la vez y gasta mas que MuPDF: 1.491 MB y 1.288.
+    """
+    mayor, total = _megapixeles(pagina)
+    return mayor > ESCANEO_GIGANTE_PX and mayor * 2 > total
+
+
+def conviene_aparte(pagina):
+    """¿Sus teselas a demanda gastarian demasiado dentro del servidor?"""
+    return _megapixeles(pagina)[1] > ESCANEO_GIGANTE_PX
+
+
 def _enfocar(imagen):
     from PIL import ImageFilter
     radio, fuerza, umbral = ENFOQUE_NIVEL_0
@@ -258,7 +345,8 @@ def preparar(ruta_pdf, escribir, niveles=NIVELES_AL_PREPARAR, niveles_totales=NI
         # tesela fuera del tamaño que fuera (medido el 20-sep-2026, 19-24 s por
         # lamina). Con su «display list» se interpreta una vez y cada tesela solo
         # se pinta: 80-215 ms.
-        fuente = pagina.get_displaylist()
+        gigante = lleva_escaneo_gigante(pagina)
+        fuente = HojaConEscaneo(ruta_pdf, pagina.rect) if gigante else pagina.get_displaylist()
         hechas, peso = 0, 0
         for nivel in piramide:
             if nivel['z'] not in niveles:

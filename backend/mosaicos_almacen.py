@@ -46,6 +46,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
+import dibujo_aparte
 import mosaicos
 
 SUFIJO = '__mosaico'
@@ -144,7 +145,7 @@ def preparar(blob):
         from gcs_manager import RASTER_PDF
         print('[mosaico] preparando %s' % blob)
         with RASTER_PDF:
-            man, resumen = mosaicos.preparar(ruta, escribir)
+            man, resumen = dibujo_aparte.mosaico(ruta, escribir)
         for s in subidas:
             s.result()          # si una fallo, salta aqui y NO se sube el manifiesto
         _subir(bucket, nombre_manifiesto(blob), json.dumps(man).encode('utf-8'),
@@ -178,6 +179,7 @@ class _Laminas:
         self._pdf = OrderedDict()         # blob -> (ruta, bytes)
         self._abiertas = OrderedDict()    # blob -> (doc, display list)
         self._en_uso = {}                 # blob -> hilos dibujando con ella ahora
+        self._pesadas = {}               # blob -> ¿se dibuja aparte?
         self._candados = {}
         self._candado = threading.Lock()
         self.dibujando = threading.BoundedSemaphore(DIBUJOS_A_LA_VEZ)
@@ -214,6 +216,30 @@ class _Laminas:
                 except Exception:
                     pass
         return ruta
+
+    def ruta_si_pesada(self, bucket, blob):
+        """La ruta del PDF si su hoja lleva demasiada imagen; None si no.
+
+        Se mira LA HOJA y no el manifiesto: vale tambien para los mosaicos que ya
+        estaban hechos. Mirar que imagenes tiene no las abre.
+        """
+        with self._candado:
+            if self._pesadas.get(blob) is False or blob in self._abiertas:
+                return None
+        ruta = self._ruta_pdf(bucket, blob)
+        if not ruta:
+            return None
+        with self._candado:
+            pesada = self._pesadas.get(blob)
+        if pesada is None:
+            doc = mosaicos._motor().open(ruta)
+            try:
+                pesada = mosaicos.conviene_aparte(doc.load_page(0))
+            finally:
+                doc.close()
+            with self._candado:
+                self._pesadas[blob] = pesada
+        return ruta if pesada else None
 
     def _cerrar_sobrantes(self):
         """Cierra las que pasan del tope, de la menos usada a la mas, y NUNCA
@@ -328,13 +354,22 @@ def asegurar_teselas(blob, man, z, teselas):
     hechas = []
     from gcs_manager import RASTER_PDF
     with _LAMINAS.candado(blob), _LAMINAS.dibujando, RASTER_PDF:
-        with _LAMINAS.abierta(bucket, blob) as fuente:
-            if fuente is None:
+        ruta = _LAMINAS.ruta_si_pesada(bucket, blob)
+        if ruta:
+            # La que lleva demasiada imagen no se dibuja en este proceso.
+            try:
+                hechas = dibujo_aparte.teselas(ruta, man, z, faltan)
+            except dibujo_aparte.NoSePudo as e:
+                print('[mosaico] sin teselas de %s z%d: %s' % (blob, int(z), str(e)[:160]))
                 return listas
-            for (x, y) in faltan:
-                datos = mosaicos.tesela_a_demanda(fuente, man, z, x, y)
-                if datos is not None:
-                    hechas.append((x, y, datos))
+        else:
+            with _LAMINAS.abierta(bucket, blob) as fuente:
+                if fuente is None:
+                    return listas
+                for (x, y) in faltan:
+                    datos = mosaicos.tesela_a_demanda(fuente, man, z, x, y)
+                    if datos is not None:
+                        hechas.append((x, y, datos))
 
     # Se suben a la vez y fuera del candado: la siguiente peticion de esta
     # lamina ya puede dibujar mientras tanto.
