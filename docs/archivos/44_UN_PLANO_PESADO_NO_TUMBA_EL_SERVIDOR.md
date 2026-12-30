@@ -1,6 +1,6 @@
 # 44 · Un plano pesado no puede tumbar el servidor
 
-30-dic-2026 · **EN LA LAPTOP, SIN PUBLICAR.** Continúa el informe 42 (§7).
+30-dic-2026 · **DESPLEGADO** (`e6de224e`, 08:26) y comprobado en producción con la miniatura del 000807. Continúa el informe 42 (§7).
 
 ## 1 · Qué pasaba
 

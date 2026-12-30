@@ -24,6 +24,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 
 # La memoria del plan de Render. Si se sube de plan, se dice en esa variable.
 MEMORIA_SERVIDOR_MB = int(os.environ.get('ALEPHIA_MEMORIA_SERVIDOR_MB') or 2048)
@@ -39,6 +40,49 @@ class NoSePudo(Exception):
 
 
 # ── EN EL SERVIDOR ───────────────────────────────────────────────────────────
+
+_en_curso = set()
+_candado = threading.Lock()
+_cerrado = False
+
+
+def cortar():
+    """El proceso se cierra: se corta lo que se este dibujando y no se empieza nada mas.
+
+    Un plano lento tarda minutos en Render, y con un unico proceso nadie atenderia
+    mientras tanto. Lo cortado queda sin su copia y lo retoma puesta_al_dia.py.
+    """
+    global _cerrado
+    with _candado:
+        _cerrado = True
+        for hijo in _en_curso:
+            hijo.kill()
+
+
+def cerrado():
+    return _cerrado
+
+
+def _correr(texto, entorno):
+    """(codigo, salida, error) del hijo. Queda apuntado para que `cortar` lo alcance."""
+    with _candado:
+        if _cerrado:
+            raise NoSePudo('el servidor se cierra')
+        hijo = subprocess.Popen([sys.executable, os.path.abspath(__file__)], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                encoding='utf-8', errors='replace', env=entorno)
+        _en_curso.add(hijo)
+    try:
+        salida, error = hijo.communicate(texto, timeout=PLAZO_S)
+        return hijo.returncode, salida, error
+    except subprocess.TimeoutExpired:
+        hijo.kill()
+        hijo.communicate()
+        raise NoSePudo('tardo mas de %s s' % PLAZO_S)
+    finally:
+        with _candado:
+            _en_curso.discard(hijo)
+
 
 def _memoria_para_dibujar():
     """Lo que queda libre AHORA, en MB. Un tope fijo o tira planos que caben (el
@@ -58,20 +102,16 @@ def _encargar(orden):
     entorno = {k: os.environ[k] for k in DEL_ENTORNO if k in os.environ}
     orden = dict(orden, memoria_mb=_memoria_para_dibujar())
     try:
-        hecho = subprocess.run([sys.executable, os.path.abspath(__file__)], input=json.dumps(orden),
-                               capture_output=True, text=True, encoding='utf-8', errors='replace',
-                               timeout=PLAZO_S, env=entorno)
-    except subprocess.TimeoutExpired:
-        raise NoSePudo('tardo mas de %d s' % PLAZO_S)
+        codigo, salida, error = _correr(json.dumps(orden), entorno)
     except OSError as e:
         raise NoSePudo('no se pudo lanzar el dibujo: %s' % str(e)[:120])
-    for linea in reversed((hecho.stdout or '').splitlines()):
+    for linea in reversed((salida or '').splitlines()):
         if linea.startswith('RES::'):
             res = json.loads(linea[5:])
             if res.get('error'):
                 raise NoSePudo(res['error'])
             return res
-    raise NoSePudo('el dibujo se corto (codigo %s): %s' % (hecho.returncode, (hecho.stderr or '').strip()[-160:]))
+    raise NoSePudo('el dibujo se corto (codigo %s): %s' % (codigo, (error or '').strip()[-160:]))
 
 
 def miniatura(ruta, max_px):

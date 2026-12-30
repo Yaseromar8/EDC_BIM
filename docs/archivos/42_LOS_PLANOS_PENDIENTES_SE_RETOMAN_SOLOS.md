@@ -3,7 +3,7 @@
 Pedido del propietario: «¿cómo hace Autodesk? Procesa y después cualquiera puede abrir rápido». Al contar salieron 66 PDF de
 3.043 sin su copia rápida. Autorizó en local que la preparación se retome sola tras un reinicio.
 
-**Estado: RETIRADO.** Desplegado el 29-dic a las 23:41 y devuelto a `6421b624` a las 23:57: tumbaba el servidor cada 3-4 minutos (§7).
+**Estado: segunda versión publicada en GitHub el 30-dic (§8).** La primera se desplegó el 29-dic a las 23:41 y se devolvió a `6421b624` a las 23:57: tumbaba el servidor cada 3-4 minutos (§7). Segunda versión en §8.
 Solo backend. Sin migración, sin rutas nuevas, sin cambios en el portal.
 
 ## 1 · Qué pasaba
@@ -72,3 +72,29 @@ cuelga de él: `__thumb420.jpg`, `__thumb1500.jpg` y la carpeta `__mosaico/`. Se
 - **El defecto de fondo es anterior a este cambio.** La subida y la petición de miniaturas dibujan ese plano sin mirar la marca. Leído en el
   código; no probado en producción a propósito.
 - **Antes de volver a publicar:** que el dibujo corra en un proceso aparte con tope de memoria, y ensayarlo en Linux con 2 GB y este plano.
+
+## 8 · Segunda versión (30-dic-2026)
+
+Sobre `e6de224e` (informe 44, ya desplegado): cada plano se dibuja en otro proceso con tope de memoria. Además:
+
+- **Al reiniciarse el servidor se corta el plano que se está dibujando** (`dibujo_aparte.cortar`). Antes había que esperarlo, y nadie
+  atendía mientras tanto. El plano cortado sigue pendiente; no se marca como imposible.
+- **Un error del programa no marca planos sanos.** Solo se marca el que no se pudo dibujar.
+
+**Ensayo** (Linux, gunicorn real, 2 GB sin intercambio, UN procesador, almacén simulado en una carpeta):
+
+| Prueba | Resultado | Respuestas malas | Mayor rato sin respuesta |
+|---|---|---|---|
+| 000807, escaneo de 70 megapíxeles, uno corriente y uno roto | 3 de 3 sanos; el roto, marcado | 0 de 215 | 122 ms |
+| Lámina de 72 MB y corrientes | todas | 0 de 204 | 159 ms |
+| 000826, el más lento (53 s) | sale | 0 de 482 | 127 ms |
+| Reinicio a mitad de una tanda de 5 | 5 de 5 tras volver | 0 de 195 | 417 ms |
+| Dos reinicios a mitad del 000826 | sigue pendiente, sin marca de imposible | 0 de 429 | 461 ms |
+| ST-004133 (73 imágenes) | no cabe: falla solo y se marca | 0 de 463 | 128 ms |
+
+El almacén simulado no reproduce la red de Google ni la velocidad del procesador de Render.
+
+Las tres copias del 000807 llevan la marca del 29-dic: se saltan hasta el 5-ene; después, en el siguiente arranque, se preparan solas.
+
+Pruebas: 5 nuevas (4 en `test_puesta_al_dia.py`, 1 en `test_dibujo_aparte.py`); cuatro mutantes, los cuatro detectados. Suite: copia limpia 3.128 en verde y los 3
+fallos ya conocidos; disco 3.472 y 1 conocido.

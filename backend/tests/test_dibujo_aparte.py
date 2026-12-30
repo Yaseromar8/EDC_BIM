@@ -9,6 +9,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
@@ -84,8 +86,8 @@ def test_miniatura_y_mosaico_se_dibujan_en_otro_proceso(planos, aqui_no_se_dibuj
 def test_el_hijo_no_recibe_las_claves_del_servidor(planos, monkeypatch):
     monkeypatch.setenv('DB_PASSWORD', 'no-debe-salir')
     visto = {}
-    real = subprocess.run
-    monkeypatch.setattr(dibujo_aparte.subprocess, 'run', lambda *a, **k: visto.update(k) or real(*a, **k))
+    real = subprocess.Popen
+    monkeypatch.setattr(dibujo_aparte.subprocess, 'Popen', lambda *a, **k: visto.update(k) or real(*a, **k))
     dibujo_aparte.miniatura(planos['normal'], 100)
     assert 'DB_PASSWORD' not in visto['env'] and set(visto['env']) <= set(dibujo_aparte.DEL_ENTORNO)
 
@@ -107,11 +109,37 @@ def test_el_que_tarda_demasiado_se_corta(planos, monkeypatch):
 
 
 def test_si_el_hijo_muere_de_golpe_es_un_fallo_y_no_una_caida(planos, monkeypatch):
-    class Muerto:
-        returncode, stdout, stderr = -9, '', ''
-    monkeypatch.setattr(dibujo_aparte.subprocess, 'run', lambda *a, **k: Muerto())
+    monkeypatch.setattr(dibujo_aparte, '_correr', lambda *a: (-9, '', ''))
     with pytest.raises(dibujo_aparte.NoSePudo, match='se corto'):
         dibujo_aparte.mosaico(planos['normal'], lambda *a: None)
+
+
+def test_al_cerrarse_el_servidor_se_corta_el_dibujo_y_no_empieza_otro(planos, monkeypatch, tmp_path):
+    """Un plano lento son minutos en Render: con un unico proceso, minutos sin nadie atendiendo."""
+    lento = tmp_path / 'lento.py'
+    lento.write_text('import sys, time; sys.stdin.read(); time.sleep(60)')
+    monkeypatch.setattr(dibujo_aparte, '_cerrado', False)
+    monkeypatch.setattr(dibujo_aparte, '__file__', str(lento))
+    fallos = []
+
+    def dibuja():
+        try:
+            dibujo_aparte.miniatura(planos['normal'], 420)
+        except dibujo_aparte.NoSePudo as e:
+            fallos.append(str(e))
+    hilo = threading.Thread(target=dibuja)
+    hilo.start()
+    tope = time.time() + 10
+    while not dibujo_aparte._en_curso and time.time() < tope:
+        time.sleep(0.02)
+    assert dibujo_aparte._en_curso, 'no llego a empezar'
+    t0 = time.time()
+    dibujo_aparte.cortar()
+    hilo.join(10)
+    assert not hilo.is_alive() and time.time() - t0 < 5 and 'se corto' in fallos[0]
+    assert not dibujo_aparte._en_curso
+    with pytest.raises(dibujo_aparte.NoSePudo, match='se cierra'):
+        dibujo_aparte.miniatura(planos['normal'], 420)
 
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='el tope de memoria solo existe en Linux')
