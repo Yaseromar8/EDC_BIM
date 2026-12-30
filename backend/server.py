@@ -1126,6 +1126,11 @@ def _run_schema_setup():
 
 _run_schema_setup()
 
+# Los planos que se quedaron sin su copia rapida por un reinicio, unos minutos
+# despues y de uno en uno (solo bajo gunicorn).
+import puesta_al_dia
+puesta_al_dia.arrancar()
+
 
 @app.route('/api/health')
 @publico(motivo='latido de servicio: se consulta justo cuando el backend no responde y nadie puede autenticarse')

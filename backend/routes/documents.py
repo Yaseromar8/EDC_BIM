@@ -3028,6 +3028,24 @@ _MINIATURAS_ENCOLADAS = set()
 _CANDADO_MINIATURAS = _threading.Lock()
 
 
+def _soltar_lo_que_espera():
+    """Al cerrarse el proceso, los planos en espera se sueltan: acaba solo el que se esta dibujando.
+
+    Sin esto Python terminaba la lista ENTERA antes de salir, y con un unico
+    proceso nadie atendia mientras tanto. Medido el 29-dic-2026 con gunicorn 25.1
+    y 25 trabajos de 1 s en espera: 24 s sin contestar; asi, los del que esta en
+    curso. Con planos de verdad se llegaba a los 300 s de `--timeout`, que mata el
+    proceso y pierde el resto. Lo soltado lo retoma puesta_al_dia.py.
+    """
+    _COLA_MINIATURAS.shutdown(wait=False, cancel_futures=True)
+
+
+# Tiene que correr ANTES que la espera de concurrent.futures, que se registra por
+# esta misma via (`atexit` llega despues). Van en orden inverso al de registro.
+if hasattr(_threading, '_register_atexit'):
+    _threading._register_atexit(_soltar_lo_que_espera)
+
+
 def _sellar_cache(blob):
     """Le pone a una miniatura ya existente la instruccion de conservacion."""
     try:
@@ -3331,8 +3349,13 @@ def _marca_de_preparacion(bucket, urn):
 
 def _preparacion_interrumpida(bucket, urn, ahora=None):
     """¿Hay una marca reciente de una preparacion que no termino?"""
+    return _marca_reciente(bucket, urn + _SUFIJO_MARCA, ahora)
+
+
+def _marca_reciente(bucket, nombre, ahora=None):
+    """¿Existe ese objeto y tiene menos de `_MARCA_CADUCA_S`?"""
     import time as _t
-    marca = _marca_de_preparacion(bucket, urn)
+    marca = bucket.blob(nombre)
     try:
         if not marca.exists():
             return False
@@ -3360,8 +3383,7 @@ def _preparar_un_pdf(bucket, urn):
     try:
         get_or_create_thumbnail(urn, 420)
         crear_vista_previa(urn)
-        mosaicos_almacen.preparar(urn)
-        return 'hecho'
+        return 'hecho' if mosaicos_almacen.preparar(urn) else 'sin_mosaico'
     finally:
         # Un error se COMPORTA (se registra y se sigue): solo una caida del
         # proceso deja la marca puesta, que es justo lo que se quiere detectar.
