@@ -3,7 +3,8 @@
 Pedido del propietario: «¿cómo hace Autodesk? Procesa y después cualquiera puede abrir rápido». Al contar salieron 66 PDF de
 3.043 sin su copia rápida. Autorizó en local que la preparación se retome sola tras un reinicio.
 
-**Estado: publicado con su visto bueno el 29-dic-2026; falta desplegar el backend.** Solo backend. Sin migración, sin rutas nuevas, sin cambios en el portal.
+**Estado: RETIRADO.** Desplegado el 29-dic a las 23:41 y devuelto a `6421b624` a las 23:57: tumbaba el servidor cada 3-4 minutos (§7).
+Solo backend. Sin migración, sin rutas nuevas, sin cambios en el portal.
 
 ## 1 · Qué pasaba
 
@@ -60,3 +61,14 @@ Cuidados, porque el servidor es de 1 CPU y 2 GB:
 
 **El borrado definitivo deja imágenes del plano.** `permanent_delete_node_internal` borra el PDF de cada versión, pero no lo que
 cuelga de él: `__thumb420.jpg`, `__thumb1500.jpg` y la carpeta `__mosaico/`. Se leyó en el código; no se comprobó en el almacén.
+
+## 7 · Por qué se retiró (29-dic-2026)
+
+- A los 3 minutos de cada arranque el servidor caía y tardaba hasta 30 s en volver. Marcas `__preparando` del plano `000807` a las
+  23:48:01, 23:51:36 y 23:55:29 (está subido tres veces); cortes vistos a las 23:48:03, 23:51:39 y 23:56:14.
+- Reproducido en la laptop con el mismo PDF (12,3 MB): su miniatura de 420 px llega a **2.669 MB**; su mosaico, a 1.034 MB. Render: 2.048 MB.
+- Del primer corte (23:44:45) no se identificó el plano.
+- **Qué faltó en el ensayo:** se usaron 7 láminas de hidráulica, que gastan unos 130 MB, y sin poner el tope de memoria de Render.
+- **El defecto de fondo es anterior a este cambio.** La subida y la petición de miniaturas dibujan ese plano sin mirar la marca. Leído en el
+  código; no probado en producción a propósito.
+- **Antes de volver a publicar:** que el dibujo corra en un proceso aparte con tope de memoria, y ensayarlo en Linux con 2 GB y este plano.
